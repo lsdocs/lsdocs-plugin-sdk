@@ -5,12 +5,12 @@
 //!
 //! - `NativePlugin`: a plugin definition holding JS handler functions.
 //! - `serve(plugin)`: runs the plugin until the host is done (a Promise).
-//! - `call(plugin, method, params, site, settings, config)`: runs one handler
+//! - `call(plugin, method, params, site, settings, config, project)`: runs one handler
 //!   in-process with a fake host, for tests (a Promise).
 //!
 //! Values cross between JS and Rust as JSON strings. `index.js` wraps each
 //! user handler as `(input: string) => Promise<string>`, where `input` is
-//! `{"params", "site", "settings", "config"}` and the reply is
+//! `{"params", "project", "site", "settings", "config"}` and the reply is
 //! `{"result", "events"}` or `{"error", "events"}`. Events (log lines,
 //! progress, diagnostics) recorded during the call are sent to the host once
 //! the handler finishes.
@@ -19,8 +19,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use lsdocs_plugin_sdk::protocol::{
     Diagnostic, InitializeParams, LogLevel, PROTOCOL_VERSION as VERSION, ParseParams,
-    ParseTransformEachParams, RenderParams, RenderTransformAllParams, RenderTransformEachParams,
-    SiteInfo,
+    ParseTransformEachParams, ProjectInfo, RenderParams, RenderTransformAllParams,
+    RenderTransformEachParams, SiteInfo,
 };
 use lsdocs_plugin_sdk::{BoxFuture, Context, Event, EventSink, PluginError};
 use lsdocs_plugin_sdk_bindings::{DynamicPlugin, Handler, Value};
@@ -77,6 +77,7 @@ fn js_handler(tsfn: JsHandler) -> Handler {
             Box::pin(async move {
                 let input = serde_json::json!({
                     "params": params,
+                    "project": ctx.project(),
                     "site": ctx.site(),
                     "settings": ctx.settings(),
                     "config": ctx.config(),
@@ -256,6 +257,8 @@ fn decode<T: serde::de::DeserializeOwned>(
 /// Calls one of the plugin's handlers in-process, as the host would.
 /// Arguments are JSON; resolves to JSON `{"result", "events"}`. For tests;
 /// see `@lsdocs/plugin/testing`.
+// Mirrors the test helper's keyword arguments, one per context field.
+#[allow(clippy::too_many_arguments)]
 #[napi]
 pub fn call<'env>(
     env: &'env Env,
@@ -265,6 +268,7 @@ pub fn call<'env>(
     site: Option<String>,
     settings: Option<String>,
     config: Option<String>,
+    project: Option<String>,
 ) -> Result<PromiseRaw<'env, String>> {
     let parse = |what: &str, json: Option<String>| -> Result<Value> {
         match json {
@@ -279,12 +283,17 @@ pub fn call<'env>(
         Value::Null => SiteInfo::default(),
         v => serde_json::from_value(v).map_err(|e| to_napi(format!("invalid site: {e}")))?,
     };
+    let project: ProjectInfo = match parse("project", project)? {
+        Value::Null => ProjectInfo::default(),
+        v => serde_json::from_value(v).map_err(|e| to_napi(format!("invalid project: {e}")))?,
+    };
     let config: lsdocs_plugin_sdk::protocol::ConfigInfo = match parse("config", config)? {
         Value::Null => Default::default(),
         v => serde_json::from_value(v).map_err(|e| to_napi(format!("invalid config: {e}")))?,
     };
     let init = InitializeParams {
         protocol_version: VERSION.into(),
+        project,
         site,
         config,
         ..InitializeParams::default()

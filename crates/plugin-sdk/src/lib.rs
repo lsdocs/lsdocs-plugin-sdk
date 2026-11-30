@@ -52,7 +52,7 @@ use lsdocs_protocol::{
     Capabilities, ConfigInfo, Diagnostic, DiagnosticsParams, HostParseParams, InitializeParams,
     InitializeResult, LogLevel, LogParams, PROTOCOL_VERSION, ParseCapability, ParseParams,
     ParseResult, ParseTransformAllResult, ParseTransformEachParams, ParseTransformEachResult,
-    ProgramInfo, ProgressParams, RenderCapability, RenderParams, RenderResult,
+    ProgramInfo, ProgressParams, ProjectInfo, RenderCapability, RenderParams, RenderResult,
     RenderTransformAllParams, RenderTransformAllResult, RenderTransformEachParams,
     RenderTransformEachResult, SiteInfo, Syntax, TransformCapability, notification, request,
 };
@@ -149,7 +149,7 @@ pub trait Transformer: Send + Sync + 'static {
 
     /// Generates documents from everything collected (a map from each
     /// document's source to its collected data), once between the two
-    /// passes. They join the site: the apply pass, later transformers and
+    /// passes. They join the project: the apply pass, later transformers and
     /// rendering see them like any other document. Only called if
     /// [`Transformer::READS`] is true; none by default.
     fn conclude(
@@ -410,7 +410,7 @@ impl Plugin {
     }
 
     /// Lets the host cache the plugin's results: they depend only on each
-    /// request, the site settings, the plugin's name and version and its
+    /// request, the project settings, the plugin's name and version and its
     /// settings files. See [`Capabilities::cache`].
     pub fn cacheable(self) -> Self {
         self.cache_key(|_| Some(String::new()))
@@ -436,7 +436,7 @@ impl Plugin {
         self
     }
 
-    /// Reads the plugin's settings at `initialize`, from the site's
+    /// Reads the plugin's settings at `initialize`, from the project's
     /// `.config/` directory (see [`config`]). The settings are
     /// [`Context::settings`] and [`Setup::settings`]; an error fails
     /// `initialize`.
@@ -615,19 +615,20 @@ pub trait EventSink: Send + Sync + 'static {
     /// Delivers one event.
     fn send(&self, event: Event) -> BoxFuture<'_, ()>;
 
-    /// Asks the host to parse text with the parser of a file extension
-    /// (`host/parse`). The default says it cannot.
+    /// Asks the host to parse text with another parser (`host/parse`).
+    /// The default says it cannot.
     fn parse(&self, params: HostParseParams) -> BoxFuture<'_, Result<ParseResult, String>> {
         let _ = params;
         Box::pin(async { Err("parsing through the host is not available here".to_owned()) })
     }
 }
 
-/// What a plugin operation can see and do besides its params: the site, the
-/// plugin's options, and reporting to the host.
+/// What a plugin operation can see and do besides its params: the project
+/// and site, the plugin's options, and reporting to the host.
 #[derive(Clone)]
 pub struct Context {
     events: Arc<dyn EventSink>,
+    project: Arc<ProjectInfo>,
     site: Arc<SiteInfo>,
     config: Arc<ConfigInfo>,
     settings: Arc<Value>,
@@ -636,6 +637,7 @@ pub struct Context {
 impl fmt::Debug for Context {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Context")
+            .field("project", &self.project)
             .field("site", &self.site)
             .field("settings", &self.settings)
             .finish_non_exhaustive()
@@ -647,19 +649,25 @@ impl Context {
     pub fn new(events: Arc<dyn EventSink>, setup: &Setup) -> Self {
         Self {
             events,
+            project: Arc::new(setup.params.project.clone()),
             site: Arc::new(setup.params.site.clone()),
             config: Arc::new(setup.params.config.clone()),
             settings: Arc::new(setup.settings.clone()),
         }
     }
 
-    /// The site being built.
+    /// The project being built: its directory, source directory and files.
+    pub fn project(&self) -> &ProjectInfo {
+        &self.project
+    }
+
+    /// The site the project renders to: its title and base URL.
     pub fn site(&self) -> &SiteInfo {
         &self.site
     }
 
-    /// Where the plugin's settings are: the site's `.config/` directory
-    /// and the plugin's name in the site config.
+    /// Where the plugin's settings are: the project's `.config/` directory
+    /// and the plugin's name in the project config.
     pub fn config(&self) -> &ConfigInfo {
         &self.config
     }
@@ -670,24 +678,32 @@ impl Context {
         &self.settings
     }
 
-    /// Parses `text` with the site's parser for files with `extension`
+    /// Parses `text` with the project's parser for files with `extension`
     /// (`"md"`, `"rst"`, ...), as part of the document `source`: e.g. a doc
-    /// comment. The parser gets the site's syntax extensions; the result is
-    /// not normalized (no generated ids or link targets).
+    /// comment. The parser gets the declared syntax; the result is not
+    /// normalized (no generated ids or link targets). See
+    /// [`Context::host_parse`] to name the parser or parse a fragment.
     pub async fn parse(
         &self,
         extension: impl Into<String>,
         source: impl Into<String>,
         text: impl Into<String>,
     ) -> PluginResult<ParseResult> {
-        self.events
-            .parse(HostParseParams {
-                extension: extension.into(),
-                source: source.into(),
-                text: text.into(),
-            })
-            .await
-            .map_err(PluginError::new)
+        self.host_parse(HostParseParams {
+            extension: extension.into(),
+            source: source.into(),
+            text: text.into(),
+            ..HostParseParams::default()
+        })
+        .await
+    }
+
+    /// Sends a `host/parse` request: [`Context::parse`] with every field,
+    /// such as the parser's name, a fragment context and the text's origin.
+    /// Parsers may call it while parsing (an included file in another
+    /// markup); one that does guards against include cycles itself.
+    pub async fn host_parse(&self, params: HostParseParams) -> PluginResult<ParseResult> {
+        self.events.parse(params).await.map_err(PluginError::new)
     }
 
     /// Sends a log line to the host.
@@ -814,7 +830,9 @@ pub mod testing {
     }
 
     /// Answers `host/parse` with the given parser plugins, as the host
-    /// would; events are dropped.
+    /// would (`parser` names a plugin by its program name, not its config
+    /// name); events are dropped, and the parsers cannot send `host/parse`
+    /// themselves.
     struct WithParsers {
         parsers: Vec<Plugin>,
         syntax: Syntax,
@@ -828,17 +846,33 @@ pub mod testing {
 
         fn parse(&self, params: HostParseParams) -> BoxFuture<'_, Result<ParseResult, String>> {
             Box::pin(async move {
-                let parser = self
-                    .parsers
-                    .iter()
-                    .find(|p| {
-                        p.capabilities().parse.is_some_and(|cap| {
-                            cap.extensions
-                                .iter()
-                                .any(|e| e.eq_ignore_ascii_case(&params.extension))
-                        })
+                let takes = |p: &Plugin| {
+                    p.capabilities().parse.is_some_and(|cap| {
+                        cap.extensions
+                            .iter()
+                            .any(|e| e.eq_ignore_ascii_case(&params.extension))
                     })
-                    .ok_or_else(|| format!("no parser takes `.{}` files", params.extension))?;
+                };
+                let parser =
+                    match &params.parser {
+                        Some(name) => {
+                            let parser = self
+                                .parsers
+                                .iter()
+                                .find(|p| p.info().name == *name)
+                                .ok_or_else(|| format!("no parser named `{name}`"))?;
+                            if !takes(parser) {
+                                return Err(format!(
+                                    "the parser `{name}` does not take `.{}` files",
+                                    params.extension
+                                ));
+                            }
+                            parser
+                        }
+                        None => self.parsers.iter().find(|p| takes(p)).ok_or_else(|| {
+                            format!("no parser takes `.{}` files", params.extension)
+                        })?,
+                    };
                 let ctx = context(&self.setup);
                 parser
                     .parse(
@@ -846,6 +880,8 @@ pub mod testing {
                             source: params.source,
                             text: params.text,
                             syntax: self.syntax.clone(),
+                            fragment: params.fragment,
+                            origin: params.origin,
                         },
                         &ctx,
                     )
@@ -1167,6 +1203,7 @@ mod tests {
                     name: "test".into(),
                     version: "0".into(),
                 },
+                project: ProjectInfo::default(),
                 site: SiteInfo {
                     title: Some("Docs".into()),
                     ..SiteInfo::default()

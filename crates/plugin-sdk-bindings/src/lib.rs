@@ -59,7 +59,7 @@ pub struct DynamicPlugin {
     /// The `render/transform/all` handler; only used with `render`.
     pub render_all: Option<Handler>,
     /// The settings files the plugin reads, relative to `.config/`, with
-    /// `{name}` standing for its name in the site config
+    /// `{name}` standing for its name in the project config
     /// (`lsdocs/{name}/settings.toml`). They are read at `initialize`; the
     /// settings are a map from each file (as resolved) to its text, or
     /// null if it is missing, for the plugin to parse in its own format.

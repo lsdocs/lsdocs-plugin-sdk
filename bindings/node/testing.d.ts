@@ -1,6 +1,7 @@
-import type { Document, Plugin, RenderedPage, SiteInfo } from './index'
+import type { Document, Plugin, ProjectInfo, RenderedPage, SiteInfo } from './index'
 
 export interface CallOptions {
+  project?: ProjectInfo
   site?: SiteInfo
   /** `ctx.settings`, as given; without them, the plugin's `configFiles` are read from `config.dir`. */
   settings?: unknown

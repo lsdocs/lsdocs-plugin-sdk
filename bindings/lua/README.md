@@ -38,14 +38,15 @@ The site config runs it like any plugin: `command = ["lua", "shout.lua"]`.
   document alone; `read` any value (taken as `data`); `render` a string
   (taken as `output`, with `extension` set to the format); `render_all` a
   list of files.
-- `ctx.site` (`title`, `base_url`, `root`), `ctx.settings` (each config
+- `ctx.project` (`root`, `source_dir`, `files`), `ctx.site` (`title`,
+  `base_url`), `ctx.settings` (each config
   file mapped to its text; a missing one is `nil`), `ctx.config` (`dir`,
   `name`); `ctx:log(level, message)`, `ctx:debug/info/warn/error(message)`,
   `ctx:progress(message, percentage)`, `ctx:diagnostic(t)`.
 - `plugin:capabilities()`, `plugin:serve()` (until the host is done),
   and for tests `lsdocs_plugin.call(plugin, method, params, options)`,
   which runs one handler in-process as the host would and returns
-  `result, events` (`options`: `site`, `settings`, `config`). Render
+  `result, events` (`options`: `project`, `site`, `settings`, `config`). Render
   output comes back as a string.
 
 ## Values
