@@ -4,13 +4,14 @@
 # PyPI (trusted publishing, in the `release` environment). A `lsdocs-plugin-node/v*`
 # tag builds the napi packages (the main one and one per platform) and
 # publishes them to npm the same way, platform packages first. A
-# `lsdocs-plugin-lua/v*` tag builds the Lua modules (every target and Lua version)
-# and the rockspec, and attaches them to its GitHub release, as lsdocs'
-# binaries are, then uploads the rockspec to luarocks.org (the
-# `release` environment's LUAROCKS_API_KEY; luarocks.org has no trusted
-# publishing). The rockspec installs the release's module for the user's
-# Lua and platform (lsdocs/.github's luarocks-build-lsdocs-prebuilt), or
-# builds from source with cargo.
+# `lsdocs-plugin-lua/v*` tag builds the Lua modules (every target and Lua
+# version) and the rockspec, and attaches them to its GitHub release, as
+# lsdocs' binaries are, then uploads the rockspec to luarocks.org with
+# lsdocs/.github's publish-rocks.yml (the `release` environment's
+# LUAROCKS_API_KEY; luarocks.org has no trusted publishing), the build
+# backend first when its version is new. The rockspec installs the
+# release's module for the user's Lua and platform (lsdocs/.github's
+# luarocks-build-lsdocs-prebuilt), or builds from source with cargo.
 name: Tag
 
 on:
@@ -183,40 +184,12 @@ jobs:
           gh release upload "$TAG" dist/*.tar.gz dist/*.rockspec
           dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
 
-  # After the release has its assets: the rockspec (and a source rock packed
-  # from the tag) to luarocks.org.
+  # After the release has its assets: the rockspec to luarocks.org, after
+  # luarocks-build-lsdocs-prebuilt (which it needs) when that backend's
+  # version is new. In this repository's `release` environment (its
+  # LUAROCKS_API_KEY).
   publish-luarocks:
     needs: upload-rocks
-    runs-on: ubuntu-latest
-    environment: release
-    permissions: {}
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: rockspec
-          path: dist
-      # Lua with LuaRocks (as build-rocks.yml's lua54-tool).
-      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
-        with:
-          # A tag build: no cache (cache poisoning).
-          cache: false
-          mise_toml: |
-            [tools]
-            lua = "5.4.9"
-      # The account must not require 2FA for uploads (CI cannot enter a
-      # code). A version already on luarocks.org is skipped (safe to
-      # re-run).
-      - name: Upload to luarocks.org
-        env:
-          LUAROCKS_API_KEY: ${{ secrets.LUAROCKS_API_KEY }}
-        run: |
-          rockspec=$(ls dist/*.rockspec)
-          if ! out=$(luarocks upload "$rockspec" --temp-key "$LUAROCKS_API_KEY" 2>&1); then
-            echo "$out"
-            case "$out" in
-              *"already exists on the server"*) echo "$rockspec is already on luarocks.org" ;;
-              *) exit 1 ;;
-            esac
-          else
-            echo "$out"
-          fi
+    uses: lsdocs/.github/.github/workflows/publish-rocks.yml@main
+    permissions:
+      contents: read
