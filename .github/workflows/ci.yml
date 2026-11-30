@@ -2,8 +2,7 @@ name: CI
 
 on:
   push:
-    # TEMP: verify lsdocs/.github's branch; revert before merging.
-    branches: [main, ccr-05990b37-mdy4p6]
+    branches: [main]
     # Files that cannot change a build.
     paths-ignore: &no-build
       - "*.md"
@@ -24,7 +23,7 @@ concurrency:
 
 jobs:
   ci:
-    uses: lsdocs/.github/.github/workflows/ci.yml@ccr-05990b37-mdy4p6
+    uses: lsdocs/.github/.github/workflows/ci.yml@main
     permissions:
       contents: read
     with:
