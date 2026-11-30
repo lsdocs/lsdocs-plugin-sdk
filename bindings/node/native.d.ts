@@ -35,7 +35,7 @@ export declare class NativePlugin {
  * Arguments are JSON; resolves to JSON `{"result", "events"}`. For tests;
  * see `@lsdocs/plugin/testing`.
  */
-export declare function call(plugin: NativePlugin, method: string, params: string, site?: string | undefined | null, settings?: string | undefined | null, config?: string | undefined | null): Promise<string>
+export declare function call(plugin: NativePlugin, method: string, params: string, site?: string | undefined | null, settings?: string | undefined | null, config?: string | undefined | null, project?: string | undefined | null): Promise<string>
 
 /** Protocol version spoken by this package. */
 export declare const PROTOCOL_VERSION: string

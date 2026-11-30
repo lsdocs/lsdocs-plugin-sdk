@@ -58,4 +58,5 @@ def call(
     site: dict[str, Any] | None = None,
     settings: Any = None,
     config: dict[str, str] | None = None,
+    project: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]: ...

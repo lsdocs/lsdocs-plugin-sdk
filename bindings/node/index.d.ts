@@ -75,10 +75,9 @@ export interface Diagnostic {
   code?: string
 }
 
-export interface SiteInfo {
-  title?: string
-  base_url?: string
-  /** Absolute path of the site directory; resolve option paths against it. */
+/** The project being built. */
+export interface ProjectInfo {
+  /** Absolute path of the project directory; resolve option paths against it. */
   root?: string
   /** Absolute path of the source directory, which document sources are relative to. */
   source_dir?: string
@@ -86,15 +85,22 @@ export interface SiteInfo {
   files?: string[]
 }
 
+/** The site the project renders to. */
+export interface SiteInfo {
+  title?: string
+  base_url?: string
+}
+
 /** What a handler receives alongside its params. */
 export interface Context {
+  readonly project: ProjectInfo
   readonly site: SiteInfo
   /**
    * The plugin's settings: each of its `configFiles` (`{name}` resolved)
    * mapped to its text, or null if missing.
    */
   readonly settings: Record<string, string | null> | null
-  /** `dir` (the site's `.config/`) and `name` (the plugin's name in the site config). */
+  /** `dir` (the project's `.config/`) and `name` (the plugin's name in the project config). */
   readonly config: { dir: string; name: string }
   log(level: 'error' | 'warn' | 'info' | 'debug' | 'trace', message: string): void
   debug(message: string): void
@@ -107,6 +113,10 @@ export interface Context {
 export interface ParseParams {
   source: string
   text: string
+  /** Present when `text` is a piece of a document: return its nodes as `document.children`. */
+  fragment?: { context?: 'block' | 'inline' }
+  /** Where `text` really comes from, for diagnostics: its file and byte offset in it. */
+  origin?: { source: string; offset?: number }
 }
 export interface ParseResult {
   document: Document

@@ -17,8 +17,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use lsdocs_plugin_sdk::protocol::{
     Diagnostic, InitializeParams, LogLevel, PROTOCOL_VERSION, ParseParams,
-    ParseTransformEachParams, RenderParams, RenderTransformAllParams, RenderTransformEachParams,
-    SiteInfo,
+    ParseTransformEachParams, ProjectInfo, RenderParams, RenderTransformAllParams,
+    RenderTransformEachParams, SiteInfo,
 };
 use lsdocs_plugin_sdk::{BoxFuture, Context, Event, EventSink};
 use lsdocs_plugin_sdk_bindings::{DynamicPlugin, Handler, Value};
@@ -209,7 +209,15 @@ impl PyContext {
 
 #[pymethods]
 impl PyContext {
-    /// The site being built: `title`, `base_url`, `root`.
+    /// The project being built: `root`, `source_dir`, `files`.
+    #[getter]
+    fn project<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let project = serde_json::to_value(self.ctx.project())
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        to_py(py, &project)
+    }
+
+    /// The site the project renders to: `title`, `base_url`.
     #[getter]
     fn site<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let site = serde_json::to_value(self.ctx.site())
@@ -224,8 +232,8 @@ impl PyContext {
         to_py(py, self.ctx.settings())
     }
 
-    /// Where the settings are: `dir` (the site's `.config/`) and `name`
-    /// (the plugin's name in the site config).
+    /// Where the settings are: `dir` (the project's `.config/`) and `name`
+    /// (the plugin's name in the project config).
     #[getter]
     fn config<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let config = serde_json::to_value(self.ctx.config())
@@ -337,8 +345,10 @@ fn decode<T: serde::de::DeserializeOwned>(method: &str, value: Value) -> Result<
 
 /// Calls one of the plugin's handlers in-process, as the host would, and
 /// returns `(result, events)`. For tests; see `lsdocs_plugin.testing`.
+// Mirrors the test helper's keyword arguments, one per context field.
+#[allow(clippy::too_many_arguments)]
 #[pyfunction]
-#[pyo3(signature = (plugin, method, params = None, site = None, settings = None, config = None))]
+#[pyo3(signature = (plugin, method, params = None, site = None, settings = None, config = None, project = None))]
 fn call<'py>(
     py: Python<'py>,
     plugin: &NativePlugin,
@@ -347,6 +357,7 @@ fn call<'py>(
     site: Option<Bound<'py, PyAny>>,
     settings: Option<Bound<'py, PyAny>>,
     config: Option<Bound<'py, PyAny>>,
+    project: Option<Bound<'py, PyAny>>,
 ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
     let params = match params {
         Some(p) => to_value(&p)?,
@@ -357,6 +368,11 @@ fn call<'py>(
             .map_err(|e| PyValueError::new_err(format!("invalid site: {e}")))?,
         None => SiteInfo::default(),
     };
+    let project: ProjectInfo = match project {
+        Some(p) => serde_json::from_value(to_value(&p)?)
+            .map_err(|e| PyValueError::new_err(format!("invalid project: {e}")))?,
+        None => ProjectInfo::default(),
+    };
     let config: lsdocs_plugin_sdk::protocol::ConfigInfo = match config {
         Some(c) => serde_json::from_value(to_value(&c)?)
             .map_err(|e| PyValueError::new_err(format!("invalid config: {e}")))?,
@@ -364,6 +380,7 @@ fn call<'py>(
     };
     let init = InitializeParams {
         protocol_version: PROTOCOL_VERSION.into(),
+        project,
         site,
         config,
         ..InitializeParams::default()

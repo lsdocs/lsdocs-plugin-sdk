@@ -24,6 +24,7 @@ def call(
     method: str,
     params: dict[str, Any] | None = None,
     *,
+    project: dict[str, Any] | None = None,
     site: dict[str, Any] | None = None,
     settings: Any = None,
     config: dict[str, str] | None = None,
@@ -33,8 +34,10 @@ def call(
     ``"initialize"``) with ``params``. ``settings`` are given to the
     handler as ``ctx.settings``; without them, the plugin's
     ``config_files`` are read from ``config["dir"]`` (``config`` is
-    ``ctx.config``: ``dir`` and ``name``)."""
-    return _native.call(plugin._native, method, params, site, settings, config)
+    ``ctx.config``: ``dir`` and ``name``). ``project`` and ``site`` are
+    ``ctx.project`` (``root``, ``source_dir``, ``files``) and ``ctx.site``
+    (``title``, ``base_url``)."""
+    return _native.call(plugin._native, method, params, site, settings, config, project)
 
 
 def parse(plugin: Plugin, source: str, text: str, **kwargs: Any) -> Result:

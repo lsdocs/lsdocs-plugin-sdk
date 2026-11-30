@@ -16,9 +16,17 @@ const native = require('./native.js')
 
 const json = (value) => (value === undefined ? undefined : JSON.stringify(value))
 
-async function call(plugin, method, params = null, { site, settings, config } = {}) {
+async function call(plugin, method, params = null, { project, site, settings, config } = {}) {
   const reply = JSON.parse(
-    await native.call(plugin.native, method, JSON.stringify(params), json(site), json(settings), json(config)),
+    await native.call(
+      plugin.native,
+      method,
+      JSON.stringify(params),
+      json(site),
+      json(settings),
+      json(config),
+      json(project),
+    ),
   )
   const toBuffer = (value) => {
     if (Array.isArray(value?.output)) value.output = Buffer.from(value.output)
