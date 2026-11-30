@@ -274,7 +274,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "lsdocs-doctree"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-doctree?branch=main#5d6f686afb262dd19cf37a46c26c1cceaaec4769"
+source = "git+https://github.com/lsdocs/lsdocs-doctree?branch=main#621f9927177c2257143102e293e1345156d25e15"
 dependencies = [
  "serde",
  "serde_json",
@@ -343,7 +343,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-protocol"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#c9de6b44e052c7385ea215aaa1e1ddebce12ee79"
+source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#04f7605a8328dcf57c1684fd8298a23bb92d8a1c"
 dependencies = [
  "lsdocs-doctree",
  "rmp-serde",
