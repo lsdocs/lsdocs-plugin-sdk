@@ -33,8 +33,9 @@ const native = require('./native.js')
 const LEVELS = new Set(['error', 'warn', 'info', 'debug', 'trace'])
 
 /** Builds the context passed to handlers; events are recorded in `events`. */
-function makeContext(site, settings, config, events) {
+function makeContext(project, site, settings, config, events) {
   return {
+    project,
     site,
     settings,
     config,
@@ -79,10 +80,10 @@ function wrap(handler) {
     throw new TypeError('handler must be a function')
   }
   return async (input) => {
-    const { params, site, settings, config } = JSON.parse(input)
+    const { params, project, site, settings, config } = JSON.parse(input)
     const events = []
     try {
-      const result = await handler(params, makeContext(site, settings, config, events))
+      const result = await handler(params, makeContext(project, site, settings, config, events))
       return toJson({ result: result === undefined ? null : result, events })
     } catch (err) {
       const error = err instanceof Error ? err.stack || String(err) : String(err)

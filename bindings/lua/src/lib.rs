@@ -37,8 +37,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use lsdocs_plugin_sdk::protocol::{
     ConfigInfo, Diagnostic, DiagnosticsParams, InitializeParams, LogLevel, LogParams,
-    PROTOCOL_VERSION, ParseParams, ParseTransformEachParams, ProgressParams, RenderParams,
-    RenderTransformAllParams, RenderTransformEachParams, SiteInfo,
+    PROTOCOL_VERSION, ParseParams, ParseTransformEachParams, ProgressParams, ProjectInfo,
+    RenderParams, RenderTransformAllParams, RenderTransformEachParams, SiteInfo,
 };
 use lsdocs_plugin_sdk::{BoxFuture, Context, Event, EventSink};
 use lsdocs_plugin_sdk_bindings::{DynamicPlugin, Handler, Value as Json};
@@ -324,7 +324,12 @@ impl LuaContext {
 
 impl UserData for LuaContext {
     fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
-        // The site being built: `title`, `base_url`, `root`.
+        // The project being built: `root`, `source_dir`, `files`.
+        fields.add_field_method_get("project", |lua, this| {
+            let project = serde_json::to_value(this.ctx.project()).map_err(Error::external)?;
+            to_lua(lua, &project)
+        });
+        // The site the project renders to: `title`, `base_url`.
         fields.add_field_method_get("site", |lua, this| {
             let site = serde_json::to_value(this.ctx.site()).map_err(Error::external)?;
             to_lua(lua, &site)
@@ -332,8 +337,8 @@ impl UserData for LuaContext {
         // Each of the plugin's `config_files` (as resolved) mapped to its
         // text; a missing file is nil.
         fields.add_field_method_get("settings", |lua, this| to_lua(lua, this.ctx.settings()));
-        // `dir` (the site's `.config/`) and `name` (the plugin's name in
-        // the site config).
+        // `dir` (the project's `.config/`) and `name` (the plugin's name in
+        // the project config).
         fields.add_field_method_get("config", |lua, this| {
             let config = serde_json::to_value(this.ctx.config()).map_err(Error::external)?;
             to_lua(lua, &config)
@@ -446,7 +451,7 @@ fn output_as_string(lua: &Lua, json: &Json, table: &Table) -> Result<()> {
 
 /// `lsdocs_plugin.call(plugin, method, params, options)`: runs one of the
 /// plugin's handlers in-process, as the host would, and returns `result,
-/// events`. For tests. `options`: `site`, `settings` (used as given;
+/// events`. For tests. `options`: `project`, `site`, `settings` (used as given;
 /// otherwise the plugin reads its `config_files`) and `config`.
 fn call(
     lua: &Lua,
@@ -457,11 +462,13 @@ fn call(
 ) -> Result<MultiValue> {
     let params = to_json(&params)?;
     let options = options.as_ref();
+    let project: ProjectInfo = field(options, "project")?.unwrap_or_default();
     let site: SiteInfo = field(options, "site")?.unwrap_or_default();
     let config: ConfigInfo = field(options, "config")?.unwrap_or_default();
     let settings: Option<Json> = field(options, "settings")?;
     let init = InitializeParams {
         protocol_version: PROTOCOL_VERSION.into(),
+        project,
         site,
         config,
         ..InitializeParams::default()
