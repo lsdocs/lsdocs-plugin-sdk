@@ -44,6 +44,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, OnceLock, PoisonError};
 
 pub mod config;
+pub mod fragment;
 pub mod links;
 pub use lsdocs_protocol as protocol;
 pub use lsdocs_protocol::doctree;
