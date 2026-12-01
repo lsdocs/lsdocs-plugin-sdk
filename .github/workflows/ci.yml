@@ -23,8 +23,7 @@ concurrency:
 
 jobs:
   ci:
-    # TEMP: lsdocs/.github#20's branch; revert before merging.
-    uses: lsdocs/.github/.github/workflows/ci.yml@ccr-05990b37-mdy4p6
+    uses: lsdocs/.github/.github/workflows/ci.yml@main
     permissions:
       contents: read
     with:
