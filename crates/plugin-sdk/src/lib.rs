@@ -186,8 +186,9 @@ pub trait Renderer: Send + Sync + 'static {
         ctx: &Context,
     ) -> impl Future<Output = PluginResult<RenderResult>> + Send;
 
-    /// Produces site-wide files, such as a sitemap, from the list of
-    /// rendered pages. Only called if [`Renderer::RENDERS_ALL`] is true.
+    /// Produces output files no single document makes, such as a sitemap,
+    /// from the list of rendered pages. Only called if
+    /// [`Renderer::RENDERS_ALL`] is true.
     fn render_all(
         &self,
         _params: RenderTransformAllParams,
@@ -197,7 +198,38 @@ pub trait Renderer: Send + Sync + 'static {
     }
 }
 
+/// Writes output files after every document is rendered, without
+/// rendering documents itself: an inventory of the documented objects,
+/// say. A plugin with output files asks for `render/transform/all` (its render
+/// capability has `all` and, without a renderer, no formats).
+pub trait OutputFiles: Send + Sync + 'static {
+    /// Produces the files from the list of rendered pages.
+    fn files(
+        &self,
+        params: RenderTransformAllParams,
+        ctx: &Context,
+    ) -> impl Future<Output = PluginResult<RenderTransformAllResult>> + Send;
+}
+
 // Object-safe versions of the traits, so a Plugin can hold any of them.
+
+trait DynOutputFiles: Send + Sync {
+    fn files<'a>(
+        &'a self,
+        params: RenderTransformAllParams,
+        ctx: &'a Context,
+    ) -> BoxFuture<'a, PluginResult<RenderTransformAllResult>>;
+}
+
+impl<T: OutputFiles> DynOutputFiles for T {
+    fn files<'a>(
+        &'a self,
+        params: RenderTransformAllParams,
+        ctx: &'a Context,
+    ) -> BoxFuture<'a, PluginResult<RenderTransformAllResult>> {
+        Box::pin(OutputFiles::files(self, params, ctx))
+    }
+}
 
 trait DynParser: Send + Sync {
     fn extensions(&self) -> Vec<String>;
@@ -321,6 +353,7 @@ pub struct Plugin {
     parser: Option<Box<dyn DynParser>>,
     transformer: Option<Box<dyn DynTransformer>>,
     renderer: Option<Box<dyn DynRenderer>>,
+    output_files: Option<Box<dyn DynOutputFiles>>,
     max_concurrency: Option<u32>,
     cache_key: Option<CacheKey>,
     syntax: Option<SyntaxFn>,
@@ -379,6 +412,7 @@ impl Plugin {
             parser: None,
             transformer: None,
             renderer: None,
+            output_files: None,
             max_concurrency: None,
             cache_key: None,
             syntax: None,
@@ -401,6 +435,12 @@ impl Plugin {
     /// Adds a renderer.
     pub fn renderer(mut self, renderer: impl Renderer) -> Self {
         self.renderer = Some(Box::new(renderer));
+        self
+    }
+
+    /// Adds output files written after rendering (see [`OutputFiles`]).
+    pub fn output_files(mut self, files: impl OutputFiles) -> Self {
+        self.output_files = Some(Box::new(files));
         self
     }
 
@@ -497,10 +537,17 @@ impl Plugin {
                 nodes: t.nodes(),
                 each: t.reads(),
             }),
-            render: self.renderer.as_ref().map(|r| RenderCapability {
-                formats: r.formats(),
-                all: r.renders_all(),
-            }),
+            render: match (&self.renderer, self.output_files.is_some()) {
+                (Some(r), files) => Some(RenderCapability {
+                    formats: r.formats(),
+                    all: r.renders_all() || files,
+                }),
+                (None, true) => Some(RenderCapability {
+                    formats: Vec::new(),
+                    all: true,
+                }),
+                (None, false) => None,
+            },
             max_concurrency: self.max_concurrency,
             cache: None,
             syntax: Syntax::default(),
@@ -576,18 +623,27 @@ impl Plugin {
             .await
     }
 
-    /// Produces site-wide files after rendering. Fails if the plugin has no
-    /// renderer.
+    /// Produces output files after rendering: the renderer's (if it
+    /// renders all), then the [`OutputFiles`]'. Fails if the plugin has
+    /// neither.
     pub async fn render_all(
         &self,
         params: RenderTransformAllParams,
         ctx: &Context,
     ) -> PluginResult<RenderTransformAllResult> {
-        self.renderer
-            .as_ref()
-            .ok_or_else(|| missing("renderer"))?
-            .render_all(params, ctx)
-            .await
+        let renderer = self.renderer.as_ref().filter(|r| r.renders_all());
+        let mut result = match (renderer, &self.output_files) {
+            (None, None) => return Err(missing("renderer")),
+            (Some(r), None) => return r.render_all(params, ctx).await,
+            (None, Some(_)) => RenderTransformAllResult::default(),
+            (Some(r), Some(_)) => r.render_all(params.clone(), ctx).await?,
+        };
+        if let Some(files) = &self.output_files {
+            let more = files.files(params, ctx).await?;
+            result.files.extend(more.files);
+            result.diagnostics.extend(more.diagnostics);
+        }
+        Ok(result)
     }
 }
 
@@ -1122,6 +1178,56 @@ fn router(plugin: Arc<Plugin>) -> Router {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    struct Inventory;
+
+    impl OutputFiles for Inventory {
+        async fn files(
+            &self,
+            params: RenderTransformAllParams,
+            _ctx: &Context,
+        ) -> PluginResult<RenderTransformAllResult> {
+            Ok(RenderTransformAllResult {
+                files: vec![lsdocs_protocol::OutputFile {
+                    path: "objects.inv".into(),
+                    output: params.pages.len().to_string().into_bytes(),
+                }],
+                ..RenderTransformAllResult::default()
+            })
+        }
+    }
+
+    #[test]
+    fn output_files_alone_set_render_all() {
+        let plugin = Plugin::new("x", "0").output_files(Inventory);
+        assert_eq!(
+            plugin.capabilities().render,
+            Some(RenderCapability {
+                formats: vec![],
+                all: true
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn output_files_answer_render_all() {
+        let plugin = Plugin::new("x", "0").output_files(Inventory);
+        let setup = testing::setup(&plugin, InitializeParams::default());
+        let ctx = testing::context(&setup);
+        let result = plugin
+            .render_all(
+                RenderTransformAllParams {
+                    format: "html".into(),
+                    pages: vec![Default::default(), Default::default()],
+                },
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.files.len(), 1);
+        assert_eq!(result.files[0].path, "objects.inv");
+        assert_eq!(result.files[0].output, b"2");
+    }
 
     #[test]
     fn relative_paths() {
