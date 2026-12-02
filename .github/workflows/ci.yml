@@ -27,7 +27,9 @@ jobs:
     permissions:
       contents: read
     with:
-      # The LuaJIT specs on Windows (mlua's vendored LuaJIT).
+      # Windows for the named-pipe transport (rpc) and the LuaJIT specs
+      # (mlua's vendored LuaJIT needs an MSVC prompt).
+      os: '["ubuntu-latest", "windows-latest"]'
       msvc-dev-cmd: true
 
   # Each crate on its own rust-version (nur msrv installs the toolchains).
