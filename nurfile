@@ -195,11 +195,17 @@ def "nur ci" [] {
     nur fmt --check
     nur lint
     nur test
-    nur test python
-    nur test node
-    nur fmt lua --check
-    nur lint lua
-    nur test lua
+    # The binding tests each need an `lsdocs` binary built with this
+    # checkout's SDK: install it once (bindings lsdocs-bin keeps a given
+    # LSDOCS_BIN) instead of once per binding.
+    use scripts/bindings.nu
+    with-env {LSDOCS_BIN: (bindings lsdocs-bin)} {
+        nur test python
+        nur test node
+        nur fmt lua --check
+        nur lint lua
+        nur test lua
+    }
     nur check-dupes
     nur check-git-deps
 }
