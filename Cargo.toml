@@ -42,7 +42,7 @@ toml = "1.2.1"
 # No `attributes` (`#[instrument]`): it pulls in syn 2.
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = "0.3.23"
-windows-sys = "0.61.2"
+windows-sys = "0.101.0"
 
 [workspace.lints.rust]
 # `deny` rather than `forbid` so the rpc crate can opt in locally with
