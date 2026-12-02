@@ -29,7 +29,7 @@ use lsdocs_plugin_sdk::protocol::{
     RenderTransformEachResult,
 };
 pub use lsdocs_plugin_sdk::{BoxFuture, Context, Event, Plugin};
-use lsdocs_plugin_sdk::{Parser, PluginError, PluginResult, Renderer, Transformer};
+use lsdocs_plugin_sdk::{Parser, PluginError, PluginResult, Renderer, SiteFiles, Transformer};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 pub use serde_json::Value;
@@ -112,13 +112,15 @@ impl DynamicPlugin {
                 }),
             };
         }
-        if let Some((formats, handler)) = self.render {
-            let renderer = DynRenderer { formats, handler };
-            plugin = match self.render_all {
-                Some(site) => plugin.renderer(SiteRenderer(renderer, site)),
-                None => plugin.renderer(renderer),
-            };
-        }
+        plugin = match (self.render, self.render_all) {
+            (Some((formats, handler)), Some(site)) => {
+                plugin.renderer(SiteRenderer(DynRenderer { formats, handler }, site))
+            }
+            (Some((formats, handler)), None) => plugin.renderer(DynRenderer { formats, handler }),
+            // `render_all` alone: site files, no rendering.
+            (None, Some(site)) => plugin.site_files(SiteOnly(site)),
+            (None, None) => plugin,
+        };
         plugin
     }
 }
@@ -308,6 +310,24 @@ impl Renderer for DynRenderer {
                 map.entry("extension").or_insert(Value::String(format));
                 Value::Object(map)
             }
+            other => other,
+        })
+        .await
+    }
+}
+
+/// A `render_all` handler without a renderer: [`SiteFiles`].
+struct SiteOnly(Handler);
+
+impl SiteFiles for SiteOnly {
+    async fn files(
+        &self,
+        params: RenderTransformAllParams,
+        ctx: &Context,
+    ) -> PluginResult<RenderTransformAllResult> {
+        call(&self.0, "render/transform/all", &params, ctx, |v| match v {
+            Value::Array(files) => serde_json::json!({ "files": files }),
+            Value::Null => serde_json::json!({}),
             other => other,
         })
         .await
@@ -517,6 +537,26 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(result.files[0].output, br#"{"words":1}"#);
+    }
+
+    #[tokio::test]
+    async fn render_all_without_render_is_site_files() {
+        let plugin = DynamicPlugin {
+            render: None,
+            render_all: Some(handler(|_, _| {
+                Ok(json!([{"path": "objects.inv", "output": "x"}]))
+            })),
+            ..sample()
+        }
+        .into_plugin();
+        let render = plugin.capabilities().render.unwrap();
+        assert!(render.formats.is_empty());
+        assert!(render.all);
+        let result = plugin
+            .render_all(RenderTransformAllParams::default(), &ctx())
+            .await
+            .unwrap();
+        assert_eq!(result.files[0].path, "objects.inv");
     }
 
     #[tokio::test]
