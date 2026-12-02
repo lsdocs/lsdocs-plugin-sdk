@@ -186,8 +186,9 @@ pub trait Renderer: Send + Sync + 'static {
         ctx: &Context,
     ) -> impl Future<Output = PluginResult<RenderResult>> + Send;
 
-    /// Produces site-wide files, such as a sitemap, from the list of
-    /// rendered pages. Only called if [`Renderer::RENDERS_ALL`] is true.
+    /// Produces output files no single document makes, such as a sitemap,
+    /// from the list of rendered pages. Only called if
+    /// [`Renderer::RENDERS_ALL`] is true.
     fn render_all(
         &self,
         _params: RenderTransformAllParams,
@@ -197,11 +198,11 @@ pub trait Renderer: Send + Sync + 'static {
     }
 }
 
-/// Writes site-wide files after every document is rendered, without
-/// rendering documents itself: an inventory of the site's objects, say.
-/// A plugin with site files asks for `render/transform/all` (its render
+/// Writes output files after every document is rendered, without
+/// rendering documents itself: an inventory of the documented objects,
+/// say. A plugin with output files asks for `render/transform/all` (its render
 /// capability has `all` and, without a renderer, no formats).
-pub trait SiteFiles: Send + Sync + 'static {
+pub trait OutputFiles: Send + Sync + 'static {
     /// Produces the files from the list of rendered pages.
     fn files(
         &self,
@@ -212,7 +213,7 @@ pub trait SiteFiles: Send + Sync + 'static {
 
 // Object-safe versions of the traits, so a Plugin can hold any of them.
 
-trait DynSiteFiles: Send + Sync {
+trait DynOutputFiles: Send + Sync {
     fn files<'a>(
         &'a self,
         params: RenderTransformAllParams,
@@ -220,13 +221,13 @@ trait DynSiteFiles: Send + Sync {
     ) -> BoxFuture<'a, PluginResult<RenderTransformAllResult>>;
 }
 
-impl<T: SiteFiles> DynSiteFiles for T {
+impl<T: OutputFiles> DynOutputFiles for T {
     fn files<'a>(
         &'a self,
         params: RenderTransformAllParams,
         ctx: &'a Context,
     ) -> BoxFuture<'a, PluginResult<RenderTransformAllResult>> {
-        Box::pin(SiteFiles::files(self, params, ctx))
+        Box::pin(OutputFiles::files(self, params, ctx))
     }
 }
 
@@ -352,7 +353,7 @@ pub struct Plugin {
     parser: Option<Box<dyn DynParser>>,
     transformer: Option<Box<dyn DynTransformer>>,
     renderer: Option<Box<dyn DynRenderer>>,
-    site_files: Option<Box<dyn DynSiteFiles>>,
+    output_files: Option<Box<dyn DynOutputFiles>>,
     max_concurrency: Option<u32>,
     cache_key: Option<CacheKey>,
     syntax: Option<SyntaxFn>,
@@ -411,7 +412,7 @@ impl Plugin {
             parser: None,
             transformer: None,
             renderer: None,
-            site_files: None,
+            output_files: None,
             max_concurrency: None,
             cache_key: None,
             syntax: None,
@@ -437,9 +438,9 @@ impl Plugin {
         self
     }
 
-    /// Adds site-wide files written after rendering (see [`SiteFiles`]).
-    pub fn site_files(mut self, files: impl SiteFiles) -> Self {
-        self.site_files = Some(Box::new(files));
+    /// Adds output files written after rendering (see [`OutputFiles`]).
+    pub fn output_files(mut self, files: impl OutputFiles) -> Self {
+        self.output_files = Some(Box::new(files));
         self
     }
 
@@ -536,7 +537,7 @@ impl Plugin {
                 nodes: t.nodes(),
                 each: t.reads(),
             }),
-            render: match (&self.renderer, self.site_files.is_some()) {
+            render: match (&self.renderer, self.output_files.is_some()) {
                 (Some(r), files) => Some(RenderCapability {
                     formats: r.formats(),
                     all: r.renders_all() || files,
@@ -622,8 +623,8 @@ impl Plugin {
             .await
     }
 
-    /// Produces site-wide files after rendering: the renderer's (if it
-    /// renders all), then the [`SiteFiles`]'. Fails if the plugin has
+    /// Produces output files after rendering: the renderer's (if it
+    /// renders all), then the [`OutputFiles`]'. Fails if the plugin has
     /// neither.
     pub async fn render_all(
         &self,
@@ -631,13 +632,13 @@ impl Plugin {
         ctx: &Context,
     ) -> PluginResult<RenderTransformAllResult> {
         let renderer = self.renderer.as_ref().filter(|r| r.renders_all());
-        let mut result = match (renderer, &self.site_files) {
+        let mut result = match (renderer, &self.output_files) {
             (None, None) => return Err(missing("renderer")),
             (Some(r), None) => return r.render_all(params, ctx).await,
             (None, Some(_)) => RenderTransformAllResult::default(),
             (Some(r), Some(_)) => r.render_all(params.clone(), ctx).await?,
         };
-        if let Some(files) = &self.site_files {
+        if let Some(files) = &self.output_files {
             let more = files.files(params, ctx).await?;
             result.files.extend(more.files);
             result.diagnostics.extend(more.diagnostics);
@@ -1180,7 +1181,7 @@ mod tests {
 
     struct Inventory;
 
-    impl SiteFiles for Inventory {
+    impl OutputFiles for Inventory {
         async fn files(
             &self,
             params: RenderTransformAllParams,
@@ -1197,8 +1198,8 @@ mod tests {
     }
 
     #[test]
-    fn site_files_alone_set_render_all() {
-        let plugin = Plugin::new("x", "0").site_files(Inventory);
+    fn output_files_alone_set_render_all() {
+        let plugin = Plugin::new("x", "0").output_files(Inventory);
         assert_eq!(
             plugin.capabilities().render,
             Some(RenderCapability {
@@ -1209,8 +1210,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn site_files_answer_render_all() {
-        let plugin = Plugin::new("x", "0").site_files(Inventory);
+    async fn output_files_answer_render_all() {
+        let plugin = Plugin::new("x", "0").output_files(Inventory);
         let setup = testing::setup(&plugin, InitializeParams::default());
         let ctx = testing::context(&setup);
         let result = plugin

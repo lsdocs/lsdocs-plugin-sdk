@@ -29,7 +29,7 @@ use lsdocs_plugin_sdk::protocol::{
     RenderTransformEachResult,
 };
 pub use lsdocs_plugin_sdk::{BoxFuture, Context, Event, Plugin};
-use lsdocs_plugin_sdk::{Parser, PluginError, PluginResult, Renderer, SiteFiles, Transformer};
+use lsdocs_plugin_sdk::{OutputFiles, Parser, PluginError, PluginResult, Renderer, Transformer};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 pub use serde_json::Value;
@@ -113,12 +113,12 @@ impl DynamicPlugin {
             };
         }
         plugin = match (self.render, self.render_all) {
-            (Some((formats, handler)), Some(site)) => {
-                plugin.renderer(SiteRenderer(DynRenderer { formats, handler }, site))
+            (Some((formats, handler)), Some(all)) => {
+                plugin.renderer(AllRenderer(DynRenderer { formats, handler }, all))
             }
             (Some((formats, handler)), None) => plugin.renderer(DynRenderer { formats, handler }),
-            // `render_all` alone: site files, no rendering.
-            (None, Some(site)) => plugin.site_files(SiteOnly(site)),
+            // `render_all` alone: output files, no rendering.
+            (None, Some(all)) => plugin.output_files(FilesOnly(all)),
             (None, None) => plugin,
         };
         plugin
@@ -316,10 +316,10 @@ impl Renderer for DynRenderer {
     }
 }
 
-/// A `render_all` handler without a renderer: [`SiteFiles`].
-struct SiteOnly(Handler);
+/// A `render_all` handler without a renderer: [`OutputFiles`].
+struct FilesOnly(Handler);
 
-impl SiteFiles for SiteOnly {
+impl OutputFiles for FilesOnly {
     async fn files(
         &self,
         params: RenderTransformAllParams,
@@ -336,9 +336,9 @@ impl SiteFiles for SiteOnly {
 
 /// A renderer that also handles `render/transform/all`. `Renderer::RENDERS_ALL` is a
 /// constant, so it needs its own type, like [`Collecting`].
-struct SiteRenderer(DynRenderer, Handler);
+struct AllRenderer(DynRenderer, Handler);
 
-impl Renderer for SiteRenderer {
+impl Renderer for AllRenderer {
     const RENDERS_ALL: bool = true;
 
     fn formats(&self) -> Vec<String> {
@@ -540,7 +540,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn render_all_without_render_is_site_files() {
+    async fn render_all_without_render_is_output_files() {
         let plugin = DynamicPlugin {
             render: None,
             render_all: Some(handler(|_, _| {
