@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/lsdocs/lsdocs-plugin-sdk/compare/lsdocs-plugin-sdk/v0.1.0...lsdocs-plugin-sdk/v0.2.0) - 2026-12-03
+
+### Added
+
+- *(config)* keep settings tables in the order written ([#40](https://github.com/lsdocs/lsdocs-plugin-sdk/pull/40))
+- *(sdk)* plugins can write output files without rendering ([#36](https://github.com/lsdocs/lsdocs-plugin-sdk/pull/36))
+- *(plugin-sdk)* fragment helpers (finish, shift, pin, nest sections) ([#34](https://github.com/lsdocs/lsdocs-plugin-sdk/pull/34))
+- [**breaking**] project info and fragment parsing for protocol 1.0-rc.1 ([#32](https://github.com/lsdocs/lsdocs-plugin-sdk/pull/32))
+
 ## [0.1.0](https://github.com/lsdocs/lsdocs-plugin-sdk/releases/tag/lsdocs-plugin-sdk/v0.1.0) - 2026-11-22
 
 ### Added
