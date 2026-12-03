@@ -33,20 +33,7 @@ pub fn recommended(config: &ConfigInfo, file: &str) -> String {
 /// (null), still listed in [`Loaded::files`]; a file that is not TOML is
 /// an error naming it.
 pub fn toml_file(config: &ConfigInfo, relative: &str) -> Result<Loaded, String> {
-    let path = Path::new(&config.dir).join(relative);
-    let settings = match std::fs::read_to_string(&path) {
-        Ok(text) => {
-            let table: toml::Table =
-                toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-            serde_json::to_value(table).map_err(|e| format!("{}: {e}", path.display()))?
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::Null,
-        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
-    };
-    Ok(Loaded {
-        settings,
-        files: vec![relative.to_owned()],
-    })
+    toml_file_ordered(config, relative, &[])
 }
 
 /// lsdocs' own plugins' loader: `lsdocs/<name>/settings.toml`, as TOML.
@@ -60,6 +47,136 @@ pub fn settings_toml_as<T: serde::de::DeserializeOwned + Default>(
     config: &ConfigInfo,
 ) -> Result<Loaded, String> {
     let loaded = settings_toml(config)?;
+    parse::<T>(&loaded.settings, &shown(config, &loaded))?;
+    Ok(loaded)
+}
+
+/// A settings table whose entries keep the order they are written in, as
+/// `(key, value)` pairs.
+///
+/// TOML tables reach plugins through sorted maps, so read the file with
+/// [`toml_file_ordered`] or [`settings_toml_ordered_as`], naming the
+/// table: it then arrives as a list of `[key, value]` pairs, which this
+/// reads (and writes). Read from a table, it takes the order it is given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ordered<V>(pub Vec<(String, V)>);
+
+impl<V> Default for Ordered<V> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<V: serde::Serialize> serde::Serialize for Ordered<V> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(s)
+    }
+}
+
+impl<'de, V: serde::Deserialize<'de>> serde::Deserialize<'de> for Ordered<V> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::{MapAccess, SeqAccess, Visitor};
+
+        struct Pairs<V>(std::marker::PhantomData<V>);
+
+        impl<'de, V: serde::Deserialize<'de>> Visitor<'de> for Pairs<V> {
+            type Value = Ordered<V>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a table, or a list of [key, value] pairs")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut pairs = Vec::new();
+                while let Some(pair) = map.next_entry::<String, V>()? {
+                    pairs.push(pair);
+                }
+                Ok(Ordered(pairs))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut pairs = Vec::new();
+                while let Some(pair) = seq.next_element::<(String, V)>()? {
+                    pairs.push(pair);
+                }
+                Ok(Ordered(pairs))
+            }
+        }
+
+        d.deserialize_any(Pairs(std::marker::PhantomData))
+    }
+}
+
+/// [`toml_file`], with the tables at `ordered` (dotted key paths, such as
+/// `"links"` or `"a.b"`) handed on as lists of `[key, value]` pairs in the
+/// order they are written, for [`Ordered`] fields. A path that is not a
+/// table in the file is left as it is.
+pub fn toml_file_ordered(
+    config: &ConfigInfo,
+    relative: &str,
+    ordered: &[&str],
+) -> Result<Loaded, String> {
+    let path = Path::new(&config.dir).join(relative);
+    let shown = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let settings = match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            let table: toml::Table = toml::from_str(&text).map_err(|e| shown(&e))?;
+            let mut settings = serde_json::to_value(table).map_err(|e| shown(&e))?;
+            if !ordered.is_empty() {
+                let doc = toml::de::DeTable::parse(&text).map_err(|e| shown(&e))?;
+                for dotted in ordered {
+                    keep_order(&mut settings, doc.get_ref(), dotted);
+                }
+            }
+            settings
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::Null,
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
+    Ok(Loaded {
+        settings,
+        files: vec![relative.to_owned()],
+    })
+}
+
+/// Turns the table at `dotted` in `settings` into a list of `[key, value]`
+/// pairs, in the order its keys are written in `doc`.
+fn keep_order(settings: &mut Value, doc: &toml::de::DeTable<'_>, dotted: &str) {
+    let mut table = doc;
+    let mut slot = settings;
+    for key in dotted.split('.') {
+        let found = table.iter().find(|(k, _)| k.get_ref().as_ref() == key);
+        let (Some((_, toml::de::DeValue::Table(inner))), Some(next)) = (
+            found.map(|(k, v)| (k, v.get_ref())),
+            slot.as_object_mut().and_then(|o| o.get_mut(key)),
+        ) else {
+            return;
+        };
+        table = inner;
+        slot = next;
+    }
+    let Value::Object(map) = slot else { return };
+    let mut keys: Vec<_> = table.keys().collect();
+    keys.sort_by_key(|k| k.span().start);
+    let mut map = std::mem::take(map);
+    let pairs = keys
+        .into_iter()
+        .filter_map(|k| {
+            let k = k.get_ref().as_ref();
+            map.remove(k)
+                .map(|v| Value::Array(vec![Value::String(k.to_owned()), v]))
+        })
+        .collect();
+    *slot = Value::Array(pairs);
+}
+
+/// [`settings_toml_as`], with the tables at `ordered` kept in the order
+/// written (see [`toml_file_ordered`]).
+pub fn settings_toml_ordered_as<T: serde::de::DeserializeOwned + Default>(
+    config: &ConfigInfo,
+    ordered: &[&str],
+) -> Result<Loaded, String> {
+    let loaded = toml_file_ordered(config, &recommended(config, "settings.toml"), ordered)?;
     parse::<T>(&loaded.settings, &shown(config, &loaded))?;
     Ok(loaded)
 }
@@ -155,8 +272,123 @@ pub fn parse<T: serde::de::DeserializeOwned + Default>(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
+
+    #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+    struct Link {
+        url: String,
+    }
+
+    #[derive(Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+    #[serde(default, deny_unknown_fields)]
+    struct Linked {
+        depth: u32,
+        links: Ordered<Link>,
+        nested: Nested,
+        plain: std::collections::BTreeMap<String, u32>,
+    }
+
+    #[derive(Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+    #[serde(default, deny_unknown_fields)]
+    struct Nested {
+        inner: Ordered<u32>,
+    }
+
+    fn keys<V>(o: &Ordered<V>) -> Vec<&str> {
+        o.0.iter().map(|(k, _)| k.as_str()).collect()
+    }
+
+    /// `config` for a settings.toml holding `text`, in a fresh directory.
+    fn settings_file(tag: &str, text: &str) -> (ConfigInfo, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("lsdocs-config-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("lsdocs/o")).unwrap();
+        std::fs::write(dir.join("lsdocs/o/settings.toml"), text).unwrap();
+        let config = ConfigInfo {
+            dir: dir.to_string_lossy().into_owned(),
+            name: "o".into(),
+        };
+        (config, dir)
+    }
+
+    #[test]
+    fn ordered_tables_keep_the_order_written() {
+        let text = "depth = 1
+                    [links.zeta]
+url = \"z\"
+                    [plain]
+b = 2
+a = 1
+                    [links.alpha]
+url = \"a\"
+                    [links.mid]
+url = \"m\"
+                    [nested]
+inner = { y = 1, x = 2 }
+";
+        let (config, dir) = settings_file("ordered", text);
+        let loaded =
+            settings_toml_ordered_as::<Linked>(&config, &["links", "nested.inner"]).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(loaded.files, ["lsdocs/o/settings.toml"]);
+        assert_eq!(
+            loaded.settings["links"],
+            serde_json::json!([["zeta", {"url": "z"}], ["alpha", {"url": "a"}], ["mid", {"url": "m"}]])
+        );
+        // Tables not named stay tables.
+        assert_eq!(
+            loaded.settings["plain"],
+            serde_json::json!({"a": 1, "b": 2})
+        );
+        let s: Linked = serde_json::from_value(loaded.settings).unwrap();
+        assert_eq!(keys(&s.links), ["zeta", "alpha", "mid"]);
+        assert_eq!(s.links.0[1].1, Link { url: "a".into() });
+        assert_eq!(keys(&s.nested.inner), ["y", "x"]);
+        assert_eq!(s.depth, 1);
+    }
+
+    #[test]
+    fn ordered_paths_that_are_not_tables_are_left_alone() {
+        let (config, dir) = settings_file(
+            "absent",
+            "depth = 3
+",
+        );
+        let loaded = toml_file_ordered(
+            &config,
+            "lsdocs/o/settings.toml",
+            &["links", "depth.x", "depth"],
+        );
+        let missing = toml_file_ordered(&config, "lsdocs/o/none.toml", &["links"]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(loaded.unwrap().settings, serde_json::json!({"depth": 3}));
+        assert_eq!(missing.unwrap().settings, Value::Null);
+    }
+
+    #[test]
+    fn ordered_round_trips_through_json() {
+        let o = Ordered(vec![("b".to_owned(), 2u32), ("a".to_owned(), 1)]);
+        let json = serde_json::to_value(&o).unwrap();
+        assert_eq!(json, serde_json::json!([["b", 2], ["a", 1]]));
+        assert_eq!(serde_json::from_value::<Ordered<u32>>(json).unwrap(), o);
+        // From a table, it takes the order given.
+        let from_table: Ordered<u32> = serde_json::from_value(serde_json::json!({"a": 1})).unwrap();
+        assert_eq!(keys(&from_table), ["a"]);
+    }
+
+    #[test]
+    fn ordered_settings_errors_name_the_file() {
+        let (config, dir) = settings_file(
+            "bad",
+            "[links.a]
+url = 1
+",
+        );
+        let err = settings_toml_ordered_as::<Linked>(&config, &["links"]).unwrap_err();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(err.contains("settings.toml"), "{err}");
+    }
 
     #[test]
     fn reads_toml_and_lists_missing_files() {
