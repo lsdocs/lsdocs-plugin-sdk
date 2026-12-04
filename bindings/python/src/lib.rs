@@ -16,11 +16,11 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use lsdocs_plugin_sdk::protocol::{
-    Diagnostic, InitializeParams, LogLevel, PROTOCOL_VERSION, ParseParams,
-    ParseTransformEachParams, ProjectInfo, RenderParams, RenderTransformAllParams,
-    RenderTransformEachParams, SiteInfo,
+    Data, Defines, Diagnostic, ExportParams, HookDecl, HookDocumentParams, HookProjectParams,
+    InitializeParams, LogLevel, PROTOCOL_VERSION, ParseParams, ParseTransformEachParams,
+    ProjectInfo, RenderParams, RenderTransformAllParams, RenderTransformEachParams, SiteInfo,
 };
-use lsdocs_plugin_sdk::{BoxFuture, Context, Event, EventSink};
+use lsdocs_plugin_sdk::{BoxFuture, Context, Event, EventSink, Kind};
 use lsdocs_plugin_sdk_bindings::{DynamicPlugin, Handler, Value};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -173,6 +173,23 @@ impl NativePlugin {
         self.inner.render_all = Some(py_handler(func));
     }
 
+    /// Declares a hook: `decl` is a `HookDecl` as a dict.
+    fn add_hook(&mut self, decl: Bound<'_, PyAny>, func: Py<PyAny>) -> PyResult<()> {
+        let decl: HookDecl = serde_json::from_value(to_value(&decl)?)
+            .map_err(|e| PyValueError::new_err(format!("invalid hook: {e}")))?;
+        lsdocs_plugin_sdk::hooks::check_decl(&decl).map_err(PyValueError::new_err)?;
+        self.inner.hooks.push((decl, py_handler(func)));
+        Ok(())
+    }
+
+    /// Sets what the plugin defines: `Defines` as a dict.
+    fn set_defines(&mut self, defines: Bound<'_, PyAny>) -> PyResult<()> {
+        let defines: Defines = serde_json::from_value(to_value(&defines)?)
+            .map_err(|e| PyValueError::new_err(format!("invalid definitions: {e}")))?;
+        self.inner.defines = Some(defines);
+        Ok(())
+    }
+
     /// The capabilities the plugin will report to the host.
     fn capabilities<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let caps = self.inner.clone().into_plugin().capabilities();
@@ -241,6 +258,30 @@ impl PyContext {
         to_py(py, &config)
     }
 
+    /// The value of an export the running hook reads, as delivered (JSON
+    /// values: a dict from document source to value for a per-document
+    /// export). `handle` is an `Export`.
+    fn export<'py>(
+        &self,
+        py: Python<'py>,
+        handle: Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let data = match handle.getattr("_data") {
+            Ok(data) => data,
+            Err(_) => handle.clone(),
+        };
+        let data: Data = serde_json::from_value(to_value(&data)?)
+            .map_err(|_| PyTypeError::new_err("expected an Export"))?;
+        let Data::Export(name) = data else {
+            return Err(PyTypeError::new_err("expected an Export"));
+        };
+        let value = self
+            .ctx
+            .read_value(&name)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        to_py(py, &value)
+    }
+
     /// Sends a log line: level is "error", "warn", "info", "debug" or "trace".
     fn log(&self, py: Python<'_>, level: &str, message: String) -> PyResult<()> {
         let level: LogLevel = serde_json::from_value(Value::String(level.into()))
@@ -307,6 +348,19 @@ fn serve(py: Python<'_>, plugin: &NativePlugin) -> PyResult<()> {
         .map_err(|e| PyRuntimeError::new_err(e.to_string()))
 }
 
+/// Checks the name in a piece of data: `kind` is "node", "metadata" or
+/// "export"; raises `ValueError` if `name` is malformed.
+#[pyfunction]
+fn check_data(kind: &str, name: String) -> PyResult<()> {
+    let data = match kind {
+        "node" => Data::Node(name),
+        "metadata" => Data::Metadata(name),
+        "export" => Data::Export(name),
+        other => return Err(PyValueError::new_err(format!("unknown kind {other:?}"))),
+    };
+    lsdocs_plugin_sdk::hooks::check_data(&data).map_err(PyValueError::new_err)
+}
+
 /// Records events for `call`.
 #[derive(Default)]
 struct Recorder(Mutex<Vec<Event>>);
@@ -348,7 +402,7 @@ fn decode<T: serde::de::DeserializeOwned>(method: &str, value: Value) -> Result<
 // Mirrors the test helper's keyword arguments, one per context field.
 #[allow(clippy::too_many_arguments)]
 #[pyfunction]
-#[pyo3(signature = (plugin, method, params = None, site = None, settings = None, config = None, project = None))]
+#[pyo3(signature = (plugin, method, params = None, site = None, settings = None, config = None, project = None, exports = None))]
 fn call<'py>(
     py: Python<'py>,
     plugin: &NativePlugin,
@@ -358,7 +412,13 @@ fn call<'py>(
     settings: Option<Bound<'py, PyAny>>,
     config: Option<Bound<'py, PyAny>>,
     project: Option<Bound<'py, PyAny>>,
+    exports: Option<Bound<'py, PyAny>>,
 ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let exports: serde_json::Map<String, Value> = match exports {
+        Some(e) => serde_json::from_value(to_value(&e)?)
+            .map_err(|e| PyValueError::new_err(format!("invalid exports: {e}")))?,
+        None => Default::default(),
+    };
     let params = match params {
         Some(p) => to_value(&p)?,
         None => Value::Null,
@@ -398,7 +458,24 @@ fn call<'py>(
     let rt = runtime()?;
     let result: Result<Value, String> = py.detach(|| {
         rt.block_on(async {
+            // Deliver the exports first, as the host does before a hook.
+            for (name, value) in exports {
+                plugin
+                    .export(ExportParams { name, value }, &ctx)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
             match method_name.as_str() {
+                "hook/document" => to_json(
+                    plugin
+                        .hook_document(decode::<HookDocumentParams>("hook/document", params)?, &ctx)
+                        .await,
+                ),
+                "hook/project" => to_json(
+                    plugin
+                        .hook_project(decode::<HookProjectParams>("hook/project", params)?, &ctx)
+                        .await,
+                ),
                 "initialize" => to_json(Ok(plugin.initialize_result(&setup))),
                 "parse" => to_json(
                     plugin
@@ -483,6 +560,12 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyContext>()?;
     m.add_function(wrap_pyfunction!(serve, m)?)?;
     m.add_function(wrap_pyfunction!(call, m)?)?;
+    m.add_function(wrap_pyfunction!(check_data, m)?)?;
     m.add("PROTOCOL_VERSION", PROTOCOL_VERSION)?;
+    // The core node kinds, as the `type` strings of their nodes.
+    m.add(
+        "NODE_KINDS",
+        Kind::ALL.iter().map(|k| k.name()).collect::<Vec<_>>(),
+    )?;
     Ok(())
 }

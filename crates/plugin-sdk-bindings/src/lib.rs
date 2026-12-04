@@ -17,16 +17,33 @@
 //! | render | a string, taken as `output`, with `extension` set to the format |
 //! | render_all | a list, taken as `files` |
 //!
+//! Hook handlers take `{"hook": <id>, "document": <document>}` (a project
+//! hook only `{"hook": <id>}`) and return a map, or null for nothing:
+//!
+//! | Hook | Returns |
+//! |---|---|
+//! | document, writes no node kind | `{"metadata": {...}, "exports": {...}}` (a `null` metadata value removes the key); a `document` key is an error |
+//! | document, writes a node kind or anything | the document (alone, or under `document`); `exports` may come with it |
+//! | project | `{"exports", "documents", "files", "diagnostics", "dependencies"}` |
+//!
+//! `diagnostics` and `dependencies` may come with any of them. Which of
+//! the first two a document hook is follows from its declaration's
+//! `writes` (omitted counts as anything).
+//!
 //! Binary output (`output` of `render` and of each `render/transform/all` file) may be
 //! a string or bytes; bindings pass bytes as a list of byte values.
 
 use std::fmt;
 use std::sync::Arc;
 
+use lsdocs_plugin_sdk::doctree::Document;
+use lsdocs_plugin_sdk::hooks::{
+    DocumentOutput, InspectDocument, ProjectOutput, RewriteDocument, RunProject,
+};
 use lsdocs_plugin_sdk::protocol::{
-    ParseParams, ParseResult, ParseTransformEachParams, ParseTransformEachResult, RenderParams,
-    RenderResult, RenderTransformAllParams, RenderTransformAllResult, RenderTransformEachParams,
-    RenderTransformEachResult,
+    Defines, Diagnostic, HookDecl, OutputFile, ParseParams, ParseResult, ParseTransformEachParams,
+    ParseTransformEachResult, RenderParams, RenderResult, RenderTransformAllParams,
+    RenderTransformAllResult, RenderTransformEachParams, RenderTransformEachResult,
 };
 pub use lsdocs_plugin_sdk::{BoxFuture, Context, Event, Plugin};
 // The bindings still describe plugins with the legacy transform API.
@@ -66,6 +83,13 @@ pub struct DynamicPlugin {
     /// settings are a map from each file (as resolved) to its text, or
     /// null if it is missing, for the plugin to parse in its own format.
     pub config_files: Vec<String>,
+    /// The hooks, each with its declaration and handler; see the module
+    /// docs for what a handler gets and returns. A document hook is an
+    /// inspect hook (metadata and exports) unless its declaration writes
+    /// a node kind or anything, then a rewrite hook (the document).
+    pub hooks: Vec<(HookDecl, Handler)>,
+    /// The node kinds, directives and roles the plugin defines.
+    pub defines: Option<Defines>,
 }
 
 impl fmt::Debug for DynamicPlugin {
@@ -79,6 +103,11 @@ impl fmt::Debug for DynamicPlugin {
             .field("render", &self.render.as_ref().map(|(f, _)| f))
             .field("render_all", &self.render_all.is_some())
             .field("config_files", &self.config_files)
+            .field(
+                "hooks",
+                &self.hooks.iter().map(|(d, _)| &d.id).collect::<Vec<_>>(),
+            )
+            .field("defines", &self.defines)
             .finish()
     }
 }
@@ -113,6 +142,18 @@ impl DynamicPlugin {
                     apply,
                 }),
             };
+        }
+        for (decl, handler) in self.hooks {
+            plugin = plugin.dynamic_hook(
+                decl.clone(),
+                DynHook {
+                    id: decl.id,
+                    handler,
+                },
+            );
+        }
+        if let Some(defines) = self.defines {
+            plugin = plugin.defines(move |_| defines.clone());
         }
         plugin = match (self.render, self.render_all) {
             (Some((formats, handler)), Some(all)) => {
@@ -368,6 +409,201 @@ impl Renderer for AllRenderer {
     }
 }
 
+/// A hook's handler: runs the value handler and applies what it returns.
+struct DynHook {
+    id: String,
+    handler: Handler,
+}
+
+/// The keys every hook result may carry besides its own.
+const COMMON: [&str; 2] = ["diagnostics", "dependencies"];
+
+impl DynHook {
+    async fn run(
+        &self,
+        params: Value,
+        ctx: &Context,
+    ) -> PluginResult<serde_json::Map<String, Value>> {
+        let result = (self.handler)(params, ctx.clone())
+            .await
+            .map_err(PluginError::new)?;
+        match result {
+            Value::Null => Ok(serde_json::Map::new()),
+            Value::Object(map) => Ok(map),
+            other => Err(PluginError::new(format!(
+                "hook `{}` returned {}, not a map",
+                self.id,
+                kind_of(&other)
+            ))),
+        }
+    }
+
+    /// Fails if `map` has a key other than `allowed` and the common ones.
+    fn check_keys(
+        &self,
+        map: &serde_json::Map<String, Value>,
+        allowed: &[&str],
+    ) -> PluginResult<()> {
+        match map
+            .keys()
+            .find(|k| !allowed.contains(&k.as_str()) && !COMMON.contains(&k.as_str()))
+        {
+            Some(key) => Err(PluginError::new(format!(
+                "hook `{}` returned the unknown key `{key}` (expected {})",
+                self.id,
+                allowed.join(", ")
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    fn field<T: DeserializeOwned>(
+        &self,
+        map: &mut serde_json::Map<String, Value>,
+        key: &str,
+    ) -> PluginResult<Option<T>> {
+        map.remove(key)
+            .filter(|v| !v.is_null())
+            .map(|v| {
+                serde_json::from_value(v).map_err(|e| {
+                    PluginError::new(format!(
+                        "hook `{}` returned an invalid `{key}`: {e}",
+                        self.id
+                    ))
+                })
+            })
+            .transpose()
+    }
+
+    fn exports(
+        &self,
+        map: &mut serde_json::Map<String, Value>,
+        mut export: impl FnMut(&str, Value) -> PluginResult<()>,
+    ) -> PluginResult<()> {
+        if let Some(exports) = self.field::<serde_json::Map<String, Value>>(map, "exports")? {
+            for (name, value) in exports {
+                export(&name, value)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn kind_of(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "a list",
+        Value::Object(_) => "a map",
+    }
+}
+
+impl InspectDocument for DynHook {
+    async fn run(
+        &self,
+        doc: &Document,
+        out: &mut DocumentOutput,
+        ctx: &Context,
+    ) -> PluginResult<()> {
+        let params = serde_json::json!({ "hook": self.id, "document": doc });
+        let mut map = DynHook::run(self, params, ctx).await?;
+        if map.contains_key("document") || map.contains_key("children") {
+            return Err(PluginError::new(format!(
+                "hook `{}` writes no node kind, so it cannot return a document; return `metadata` and `exports`, or declare the nodes it writes",
+                self.id
+            )));
+        }
+        self.check_keys(&map, &["metadata", "exports"])?;
+        if let Some(metadata) =
+            self.field::<serde_json::Map<String, Value>>(&mut map, "metadata")?
+        {
+            for (key, value) in metadata {
+                out.set_metadata(&key, value)?;
+            }
+        }
+        self.exports(&mut map, |name, value| out.export_value(name, value))?;
+        let (diagnostics, dependencies) = self.common(&mut map)?;
+        diagnostics.into_iter().for_each(|d| out.diagnostic(d));
+        dependencies.into_iter().for_each(|p| out.depends_on(p));
+        Ok(())
+    }
+}
+
+impl RewriteDocument for DynHook {
+    async fn run(
+        &self,
+        doc: &mut Document,
+        out: &mut DocumentOutput<lsdocs_plugin_sdk::Rewrite>,
+        ctx: &Context,
+    ) -> PluginResult<()> {
+        let params = serde_json::json!({ "hook": self.id, "document": doc });
+        let mut map = DynHook::run(self, params, ctx).await?;
+        // The bare document is shorthand for `{"document": ...}`.
+        if !map.contains_key("document") && map.contains_key("children") {
+            let bare = Value::Object(std::mem::take(&mut map));
+            map.insert("document".into(), bare);
+        }
+        self.check_keys(&map, &["document", "exports"])?;
+        if let Some(mut new) = self.field::<Value>(&mut map, "document")? {
+            if let Some(o) = new.as_object_mut() {
+                o.entry("source")
+                    .or_insert(Value::String(doc.source.clone()));
+            }
+            *doc = serde_json::from_value(new).map_err(|e| {
+                PluginError::new(format!(
+                    "hook `{}` returned an invalid document: {e}",
+                    self.id
+                ))
+            })?;
+        }
+        self.exports(&mut map, |name, value| out.export_value(name, value))?;
+        let (diagnostics, dependencies) = self.common(&mut map)?;
+        diagnostics.into_iter().for_each(|d| out.diagnostic(d));
+        dependencies.into_iter().for_each(|p| out.depends_on(p));
+        Ok(())
+    }
+}
+
+impl RunProject for DynHook {
+    async fn run(&self, out: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
+        let params = serde_json::json!({ "hook": self.id });
+        let mut map = DynHook::run(self, params, ctx).await?;
+        self.check_keys(&map, &["exports", "documents", "files"])?;
+        self.exports(&mut map, |name, value| out.export_value(name, value))?;
+        for document in self
+            .field::<Vec<Document>>(&mut map, "documents")?
+            .unwrap_or_default()
+        {
+            out.document(document);
+        }
+        for file in self
+            .field::<Vec<OutputFile>>(&mut map, "files")?
+            .unwrap_or_default()
+        {
+            out.file(file);
+        }
+        let (diagnostics, dependencies) = self.common(&mut map)?;
+        diagnostics.into_iter().for_each(|d| out.diagnostic(d));
+        dependencies.into_iter().for_each(|p| out.depends_on(p));
+        Ok(())
+    }
+}
+
+impl DynHook {
+    /// Takes `diagnostics` and `dependencies`.
+    fn common(
+        &self,
+        map: &mut serde_json::Map<String, Value>,
+    ) -> PluginResult<(Vec<Diagnostic>, Vec<String>)> {
+        Ok((
+            self.field(map, "diagnostics")?.unwrap_or_default(),
+            self.field(map, "dependencies")?.unwrap_or_default(),
+        ))
+    }
+}
+
 /// Builds a [`Handler`] from a synchronous closure. Useful for tests and
 /// for bindings whose calls are synchronous.
 pub fn handler<F>(f: F) -> Handler
@@ -456,7 +692,13 @@ mod tests {
                 }),
             )),
             render_all: None,
+            hooks: Vec::new(),
+            defines: None,
         }
+    }
+
+    fn decl(json: Value) -> HookDecl {
+        serde_json::from_value(json).unwrap()
     }
 
     #[test]
@@ -690,5 +932,103 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.message(), "boom");
+    }
+
+    fn hooked() -> Plugin {
+        DynamicPlugin {
+            hooks: vec![
+                (
+                    decl(json!({"id": "toc", "scope": "document", "stage": "decorate",
+                        "reads": [{"node": "heading"}], "writes": [{"metadata": "toc"}, {"export": "toc"}]})),
+                    handler(|params, _| {
+                        assert_eq!(params["hook"], "toc");
+                        Ok(json!({"metadata": {"toc": [1]}, "exports": {"toc": 1},
+                            "dependencies": ["a.txt"]}))
+                    }),
+                ),
+                (
+                    decl(json!({"id": "bad", "scope": "document", "stage": "decorate",
+                        "writes": [{"metadata": "x"}]})),
+                    handler(|params, _| Ok(params["document"].clone())),
+                ),
+                (
+                    decl(json!({"id": "shout", "scope": "document", "stage": "structure",
+                        "writes": [{"node": "text"}]})),
+                    // The bare document.
+                    handler(|_, _| Ok(json!({"children": [{"type": "text", "value": "HI"}]}))),
+                ),
+                (
+                    decl(json!({"id": "all", "scope": "project", "stage": "resolve",
+                        "reads": [{"export": "toc"}], "writes": [{"export": "all"}]})),
+                    handler(|params, ctx| {
+                        assert_eq!(params, json!({"hook": "all"}));
+                        let toc = ctx.read_value("toc").map_err(|e| e.to_string())?;
+                        Ok(json!({"exports": {"all": *toc}}))
+                    }),
+                ),
+            ],
+            defines: Some(Defines {
+                nodes: vec![lsdocs_plugin_sdk::protocol::NodeDefinition {
+                    name: "custom:x".into(),
+                    is_override: false,
+                }],
+                ..Defines::default()
+            }),
+            ..sample()
+        }
+        .into_plugin()
+    }
+
+    #[tokio::test]
+    async fn hooks_are_declared_and_run_by_what_they_write() {
+        use lsdocs_plugin_sdk::protocol::{ExportParams, HookDocumentParams, HookProjectParams};
+        let plugin = hooked();
+        let caps = plugin.capabilities();
+        let ids: Vec<_> = caps.hooks.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["read", "conclude", "apply", "toc", "bad", "shout", "all"]
+        );
+        let ctx = ctx();
+        let run = |hook: &str| HookDocumentParams {
+            hook: hook.into(),
+            document: doc(),
+        };
+        let toc = plugin.hook_document(run("toc"), &ctx).await.unwrap();
+        assert!(toc.document.is_none());
+        assert_eq!(toc.metadata.unwrap()["toc"], json!([1]));
+        assert_eq!(toc.exports["toc"], json!(1));
+        assert_eq!(toc.dependencies, ["a.txt"]);
+
+        // An inspect hook cannot return a document, and the error names it.
+        let err = plugin.hook_document(run("bad"), &ctx).await.unwrap_err();
+        assert!(err.message().contains("`bad`"), "{err}");
+        assert!(err.message().contains("cannot return a document"), "{err}");
+
+        // Writing a node kind makes it a rewrite hook; a bare document is fine.
+        let shout = plugin.hook_document(run("shout"), &ctx).await.unwrap();
+        assert_eq!(shout.document.unwrap().children, [text("HI")]);
+
+        // Project hooks read delivered exports.
+        plugin
+            .export(
+                ExportParams {
+                    name: "toc".into(),
+                    value: json!({"a.txt": 1}),
+                },
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let all = plugin
+            .hook_project(HookProjectParams { hook: "all".into() }, &ctx)
+            .await
+            .unwrap();
+        assert_eq!(all.exports["all"], json!({"a.txt": 1}));
+        let setup = plugin.setup(&InitializeParams::default()).unwrap();
+        assert_eq!(
+            plugin.capabilities_for(&setup).defines.nodes[0].name,
+            "custom:x"
+        );
     }
 }

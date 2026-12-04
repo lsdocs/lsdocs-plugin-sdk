@@ -662,29 +662,30 @@ impl<S> Hook<S> {
     }
 }
 
-/// Checks the names in a declaration: export names, metadata keys and
-/// custom kinds.
-pub(crate) fn check_decl(decl: &HookDecl) -> Result<(), String> {
+/// Checks the name a piece of data carries: an export name, a metadata
+/// key or a custom node kind.
+pub fn check_data(data: &Data) -> Result<(), String> {
     let well_formed =
         |s: &str| !s.is_empty() && !s.chars().any(|c| c.is_whitespace() || c.is_control());
-    for data in decl.reads.iter().chain(&decl.writes).flatten() {
-        let id = &decl.id;
-        match data {
-            Data::Export(name) if !Data::is_valid_export_name(name) => {
-                return Err(format!(
-                    "hook `{id}`: `{name}` is not a valid export name (use ASCII letters, digits, `-`, `_` and `.`)"
-                ));
-            }
-            Data::Metadata(key) if !well_formed(key) => {
-                return Err(format!(
-                    "hook `{id}`: `{key}` is not a valid metadata key (it must be non-empty, without spaces)"
-                ));
-            }
-            Data::Node(kind) if !well_formed(kind.strip_prefix("custom:").unwrap_or(kind)) => {
-                return Err(format!("hook `{id}`: `{kind}` is not a valid node kind"));
-            }
-            _ => {}
+    match data {
+        Data::Export(name) if !Data::is_valid_export_name(name) => Err(format!(
+            "`{name}` is not a valid export name (use ASCII letters, digits, `-`, `_` and `.`)"
+        )),
+        Data::Metadata(key) if !well_formed(key) => Err(format!(
+            "`{key}` is not a valid metadata key (it must be non-empty, without spaces)"
+        )),
+        Data::Node(kind) if !well_formed(kind.strip_prefix("custom:").unwrap_or(kind)) => {
+            Err(format!("`{kind}` is not a valid node kind"))
         }
+        _ => Ok(()),
+    }
+}
+
+/// Checks the names in a declaration: export names, metadata keys and
+/// custom kinds.
+pub fn check_decl(decl: &HookDecl) -> Result<(), String> {
+    for data in decl.reads.iter().chain(&decl.writes).flatten() {
+        check_data(data).map_err(|e| format!("hook `{}`: {e}", decl.id))?;
     }
     Ok(())
 }
@@ -755,6 +756,16 @@ impl<S> DocumentOutput<S> {
         }
         self.exports
             .insert(export.name.into(), serde_json::to_value(value)?);
+        Ok(())
+    }
+
+    /// [`DocumentOutput::export`] for an export known only by name, with
+    /// an already encoded value (for value-based bindings).
+    pub fn export_value(&mut self, name: &str, value: Value) -> PluginResult<()> {
+        if !allows(&self.writes, &Data::Export(name.into())) {
+            return Err(undeclared(&format!("the export `{name}`")));
+        }
+        self.exports.insert(name.into(), value);
         Ok(())
     }
 
@@ -842,6 +853,16 @@ impl ProjectOutput {
         self.result
             .exports
             .insert(export.name.into(), serde_json::to_value(value)?);
+        Ok(())
+    }
+
+    /// [`ProjectOutput::export`] for an export known only by name, with
+    /// an already encoded value (for value-based bindings).
+    pub fn export_value(&mut self, name: &str, value: Value) -> PluginResult<()> {
+        if !allows(&self.writes, &Data::Export(name.into())) {
+            return Err(undeclared(&format!("the export `{name}`")));
+        }
+        self.result.exports.insert(name.into(), value);
         Ok(())
     }
 
@@ -1006,6 +1027,55 @@ impl<H: RunProject> DynProjectHook for ProjectFn<H> {
     }
 }
 
+/// A handler of a hook declared at run time (see
+/// [`crate::Plugin::dynamic_hook`]).
+struct DynamicFn<H>(H);
+
+impl<H: InspectDocument + RewriteDocument> DynDocumentHook for DynamicFn<H> {
+    fn run<'a>(
+        &'a self,
+        mut document: Document,
+        decl: &'a HookDecl,
+        ctx: &'a Context,
+    ) -> BoxFuture<'a, PluginResult<HookDocumentResult>> {
+        Box::pin(async move {
+            if rewrites(&decl.writes) {
+                let mut out = DocumentOutput::<Rewrite>::new(decl.writes.clone());
+                RewriteDocument::run(&self.0, &mut document, &mut out, ctx).await?;
+                out.finish(Some(document))
+            } else {
+                let mut out = DocumentOutput::<Inspect>::new(decl.writes.clone());
+                InspectDocument::run(&self.0, &document, &mut out, ctx).await?;
+                out.finish(None)
+            }
+        })
+    }
+}
+
+impl<H: RunProject> DynProjectHook for DynamicFn<H> {
+    fn run<'a>(
+        &'a self,
+        decl: &'a HookDecl,
+        ctx: &'a Context,
+    ) -> BoxFuture<'a, PluginResult<HookProjectResult>> {
+        Box::pin(async move {
+            let mut out = ProjectOutput::new(decl.writes.clone());
+            self.0.run(&mut out, ctx).await?;
+            out.finish()
+        })
+    }
+}
+
+/// Whether a document hook with these `writes` may change the tree: it
+/// writes a node kind or anything (omitted counts as anything).
+fn rewrites(writes: &Option<Vec<Data>>) -> bool {
+    writes.as_ref().is_none_or(|items| {
+        items
+            .iter()
+            .any(|d| matches!(d, Data::Node(_) | Data::Any(_)))
+    })
+}
+
 impl<H: InspectDocument> Handler<Inspect> for H {
     fn into_hook(self) -> BoxedHook {
         BoxedHook(HookFn::Document(Box::new(InspectFn(self))))
@@ -1039,6 +1109,25 @@ impl Registered {
     /// A hook from the builder.
     pub(crate) fn new<S>(hook: Hook<S>, run: HookFn) -> Self {
         let decl = hook.decl;
+        Self {
+            id: decl.id.clone(),
+            decl: Box::new(move |_| decl.clone()),
+            run,
+        }
+    }
+}
+
+impl Registered {
+    /// A hook declared at run time: the same handler serves whichever
+    /// scope and writes `decl` has.
+    pub(crate) fn dynamic<H>(decl: HookDecl, handler: H) -> Self
+    where
+        H: InspectDocument + RewriteDocument + RunProject,
+    {
+        let run = match decl.scope {
+            Scope::Document => HookFn::Document(Box::new(DynamicFn(handler))),
+            Scope::Project => HookFn::Project(Box::new(DynamicFn(handler))),
+        };
         Self {
             id: decl.id.clone(),
             decl: Box::new(move |_| decl.clone()),

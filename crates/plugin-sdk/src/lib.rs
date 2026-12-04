@@ -337,6 +337,21 @@ impl Plugin {
         self
     }
 
+    /// Adds a hook from a declaration known only at run time, for
+    /// value-based bindings. The one `handler` serves every scope: a
+    /// project hook runs its [`RunProject`], a document hook its
+    /// [`RewriteDocument`] if the declaration writes a node kind or
+    /// anything (`writes` omitted counts as anything), else its
+    /// [`InspectDocument`]. The names in `decl` are checked by
+    /// [`Plugin::setup`], as for [`Plugin::hook`].
+    pub fn dynamic_hook<H>(mut self, decl: HookDecl, handler: H) -> Self
+    where
+        H: InspectDocument + RewriteDocument + RunProject,
+    {
+        self.hooks.push(Registered::dynamic(decl, handler));
+        self
+    }
+
     /// Declares the node kinds, directives and roles the plugin defines
     /// (see [`Capabilities::defines`]), computed from the session's setup
     /// so they may depend on the plugin's settings.
@@ -659,6 +674,20 @@ impl Context {
             )));
         }
         self.exports.read(handle)
+    }
+
+    /// [`Context::read`] for an export known only by name: the delivered
+    /// value as it is, without decoding. Fails if the running hook does not
+    /// declare it in its reads or it has not been delivered.
+    pub fn read_value(&self, name: &str) -> PluginResult<Arc<Value>> {
+        if !self.reads.iter().any(|r| r == name) {
+            return Err(PluginError::new(format!(
+                "the export `{name}` is not declared in the hook's reads"
+            )));
+        }
+        self.exports
+            .raw(name)
+            .ok_or_else(|| PluginError::new(format!("the export `{name}` has not been delivered")))
     }
 
     /// The project being built: its directory, source directory and files.
