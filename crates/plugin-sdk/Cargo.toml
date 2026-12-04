@@ -20,6 +20,6 @@ tokio = { workspace = true, features = ["rt", "time", "net", "io-util"] }
 
 [dev-dependencies]
 # Only for hooks.rs's test: it lists the core node kinds from the doctree's schema.
-lsdocs-doctree = { git = "https://github.com/lsdocs/lsdocs-doctree", branch = "main", features = ["schema"] }
-schemars = "1.2.3"
+lsdocs-doctree = { workspace = true, features = ["schema"] }
+schemars.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
