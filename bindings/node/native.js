@@ -837,5 +837,7 @@ module.exports.__napiBindingTarget = __napiStampBindingTarget(nativeBinding, __n
 module.exports = nativeBinding
 module.exports.NativePlugin = nativeBinding.NativePlugin
 module.exports.call = nativeBinding.call
+module.exports.checkData = nativeBinding.checkData
+module.exports.nodeKinds = nativeBinding.nodeKinds
 module.exports.PROTOCOL_VERSION = nativeBinding.PROTOCOL_VERSION
 module.exports.serve = nativeBinding.serve

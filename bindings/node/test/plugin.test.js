@@ -7,7 +7,18 @@ const os = require('node:os')
 const path = require('node:path')
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { definePlugin, PROTOCOL_VERSION } = require('..')
+const {
+  definePlugin,
+  PROTOCOL_VERSION,
+  Scope,
+  Stage,
+  Node,
+  metadata,
+  Export,
+  custom,
+  ANY,
+  DOCUMENTS,
+} = require('..')
 const testing = require('../testing')
 
 const text = (value) => ({ type: 'text', value })
@@ -46,12 +57,22 @@ function makePlugin() {
 }
 
 test('capabilities follow the handlers', () => {
-  assert.deepEqual(makePlugin().capabilities, {
+  const { hooks, ...rest } = makePlugin().capabilities
+  assert.deepEqual(rest, {
     parse: { extensions: ['txt'] },
-    transform: { nodes: ['text'], each: true },
     render: { formats: ['txt', 'bin'] },
     max_concurrency: 1,
   })
+  // The legacy parts are declared as hooks.
+  assert.deepEqual(
+    hooks.map((h) => [h.id, h.scope, h.stage]),
+    [
+      ['read', 'document', 'resolve'],
+      ['conclude', 'project', 'resolve'],
+      ['apply', 'document', 'resolve'],
+    ],
+  )
+  assert.ok(hooks[2].reads.some((r) => r.node === 'text'))
   assert.deepEqual(definePlugin({ name: 'empty' }).capabilities, { max_concurrency: 1 })
 })
 
@@ -103,7 +124,7 @@ test('renderAll returns extra files', async () => {
       ]
     },
   })
-  assert.equal(plugin.capabilities.render?.all, true)
+  assert.ok(plugin.capabilities.hooks.some((h) => h.id === 'files'))
   const pages = [
     { source: 'a.txt', path: 'a.txt' },
     { source: 'b.txt', path: 'b.txt' },
@@ -190,4 +211,186 @@ test('config files are read when the session starts', async () => {
     'acme/t/settings.toml': 'depth = 4\n',
     'acme/t/x.ini': null,
   })
+})
+
+// ---- hooks ----
+
+test('a hook declaration is sent', () => {
+  const plugin = definePlugin({ name: 'p', version: '0.1.0' })
+  plugin.hook(
+    {
+      id: 'toc',
+      scope: Scope.DOCUMENT,
+      stage: Stage.DECORATE,
+      reads: [Node.SECTION, Node.HEADING],
+      writes: [metadata('toc')],
+    },
+    () => ({ metadata: { toc: [] } }),
+  )
+  assert.deepEqual(plugin.capabilities.hooks, [
+    {
+      id: 'toc',
+      scope: 'document',
+      stage: 'decorate',
+      reads: [{ node: 'section' }, { node: 'heading' }],
+      writes: [{ metadata: 'toc' }],
+    },
+  ])
+})
+
+test('every kind of data and ordering is declared', () => {
+  const plugin = definePlugin({ name: 'p' })
+  plugin.hook(
+    {
+      id: 'all',
+      scope: Scope.PROJECT,
+      stage: Stage.ASSEMBLE,
+      reads: [custom('mermaid'), new Export('pages'), ANY],
+      writes: [DOCUMENTS],
+      before: ['q/*'],
+      after: ['q/x'],
+    },
+    () => null,
+  )
+  plugin.hook({ id: 'open', scope: Scope.DOCUMENT, stage: Stage.STRUCTURE }, () => null)
+  const [all, open] = plugin.capabilities.hooks
+  assert.deepEqual(all, {
+    id: 'all',
+    scope: 'project',
+    stage: 'assemble',
+    reads: [{ node: 'custom:mermaid' }, { export: 'pages' }, { any: {} }],
+    writes: [{ documents: {} }],
+    before: ['q/*'],
+    after: ['q/x'],
+  })
+  // Left out: reads and writes mean anything.
+  assert.deepEqual(open, { id: 'open', scope: 'document', stage: 'structure' })
+})
+
+test('node kinds come from the SDK', () => {
+  assert.deepEqual({ ...Node.SECTION }, { node: 'section' })
+  assert.deepEqual({ ...Node.LIST_ITEM }, { node: 'list_item' })
+  assert.deepEqual({ ...Node.OBJECT_TARGET }, { node: 'object_target' })
+})
+
+test('bad names are type errors', () => {
+  assert.throws(() => metadata(''), TypeError)
+  assert.throws(() => new Export('a b'), TypeError)
+  assert.throws(() => custom(''), TypeError)
+  const plugin = definePlugin({ name: 'p' })
+  assert.throws(
+    () => plugin.hook({ id: 'x', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: ['heading'] }, () => null),
+    TypeError,
+  )
+  assert.throws(() => plugin.hook({ id: 'x', scope: 'galaxy', stage: Stage.DECORATE }, () => null), TypeError)
+  assert.throws(() => plugin.hook({ id: 'x', scope: Scope.DOCUMENT, stage: Stage.DECORATE }, 5), TypeError)
+})
+
+test('an inspect hook returns metadata and exports', async () => {
+  const plugin = definePlugin({ name: 'p' })
+  plugin.hook(
+    {
+      id: 'toc',
+      scope: Scope.DOCUMENT,
+      stage: Stage.DECORATE,
+      writes: [metadata('toc'), metadata('old'), new Export('headings')],
+    },
+    (params) => {
+      assert.equal(params.hook, 'toc')
+      const n = params.document.children.length
+      return { metadata: { toc: [n], old: null }, exports: { headings: n }, dependencies: ['x.txt'] }
+    },
+  )
+  // No node kind written, so it is an inspect hook.
+  const { result } = await testing.hookDocument(plugin, 'toc', doc('a', 'b'))
+  assert.deepEqual(result.metadata, { toc: [2], old: null })
+  assert.deepEqual(result.exports, { headings: 2 })
+  assert.deepEqual(result.dependencies, ['x.txt'])
+  assert.equal(result.document, undefined)
+})
+
+test('an inspect hook cannot return a document', async () => {
+  const plugin = definePlugin({ name: 'p' })
+  plugin.hook(
+    { id: 'toc', scope: Scope.DOCUMENT, stage: Stage.DECORATE, writes: [metadata('toc')] },
+    (params) => params.document,
+  )
+  await assert.rejects(testing.hookDocument(plugin, 'toc', doc('a')), /toc.*cannot return a document/)
+})
+
+test('undeclared writes are errors', async () => {
+  const plugin = definePlugin({ name: 'p' })
+  plugin.hook(
+    { id: 'toc', scope: Scope.DOCUMENT, stage: Stage.DECORATE, writes: [metadata('toc')] },
+    () => ({ metadata: { other: 1 } }),
+  )
+  await assert.rejects(testing.hookDocument(plugin, 'toc', doc('a')), /other/)
+})
+
+test('a rewrite hook returns the document', async () => {
+  const plugin = definePlugin({ name: 'p' })
+  plugin.hook(
+    { id: 'shout', scope: Scope.DOCUMENT, stage: Stage.DECORATE, writes: [Node.TEXT] },
+    (params) => {
+      for (const node of params.document.children) node.value = node.value.toUpperCase()
+      return params.document
+    },
+  )
+  // Without `writes` it is a rewrite hook too: anything may be written.
+  plugin.hook({ id: 'any', scope: Scope.DOCUMENT, stage: Stage.DECORATE }, async (params) => ({
+    document: params.document,
+  }))
+  const { result } = await testing.hookDocument(plugin, 'shout', doc('a'))
+  assert.deepEqual(result.document.children, [text('A')])
+  const again = await testing.hookDocument(plugin, 'any', doc('a'))
+  assert.deepEqual(again.result.document.children, [text('a')])
+})
+
+test('a project hook reads exports through the context', async () => {
+  const plugin = definePlugin({ name: 'p' })
+  const headings = new Export('headings')
+  plugin.hook(
+    {
+      id: 'tree',
+      scope: Scope.PROJECT,
+      stage: Stage.RESOLVE,
+      reads: [headings],
+      writes: [new Export('tree')],
+    },
+    (params, ctx) => {
+      assert.deepEqual(params, { hook: 'tree' })
+      return { exports: { tree: Object.keys(ctx.export(headings)).sort() } }
+    },
+  )
+  const { result } = await testing.hookProject(plugin, 'tree', { exports: { headings: { 'b.txt': 1, 'a.txt': 2 } } })
+  assert.deepEqual(result.exports, { tree: ['a.txt', 'b.txt'] })
+})
+
+test('reading an undeclared or undelivered export fails', async () => {
+  const plugin = definePlugin({ name: 'p' })
+  plugin.hook({ id: 'tree', scope: Scope.PROJECT, stage: Stage.RESOLVE, writes: [] }, (_p, ctx) => {
+    ctx.export(new Export('headings'))
+  })
+  await assert.rejects(testing.hookProject(plugin, 'tree', { exports: { headings: {} } }), /headings/)
+  plugin.hook(
+    { id: 'late', scope: Scope.PROJECT, stage: Stage.RESOLVE, reads: [new Export('later')], writes: [] },
+    (_p, ctx) => {
+      ctx.export(new Export('later'))
+    },
+  )
+  await assert.rejects(testing.hookProject(plugin, 'late'), /later.*not been delivered/)
+})
+
+test('defines are declared per session', async () => {
+  const plugin = definePlugin({ name: 'p' })
+  plugin.defines({ nodes: ['custom:note', { name: 'custom:x', override: true }] })
+  const { result } = await testing.call(plugin, 'initialize', { protocol_version: PROTOCOL_VERSION })
+  assert.deepEqual(result.capabilities.defines, {
+    nodes: [{ name: 'custom:note' }, { name: 'custom:x', override: true }],
+  })
+})
+
+test('every node kind of the SDK has a member', () => {
+  const kinds = require('../native.js').nodeKinds()
+  assert.deepEqual(Object.keys(Node), kinds.map((k) => k.toUpperCase()))
 })

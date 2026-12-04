@@ -10,7 +10,12 @@ local lsdocs = require("lsdocs_plugin")
 
 local plugin = lsdocs.plugin("shout", "0.1.0")
 
-plugin:transform({ "text" }, function(params, ctx)
+plugin:hook({
+  id = "shout",
+  scope = lsdocs.Scope.DOCUMENT,
+  stage = lsdocs.Stage.DECORATE,
+  writes = { lsdocs.Node.TEXT },
+}, function(params, ctx)
   local doc = params.document
   for _, node in ipairs(doc.children) do
     if node.type == "text" then
@@ -30,14 +35,28 @@ The site config runs it like any plugin: `command = ["lua", "shout.lua"]`.
   lists the settings files the plugin reads, relative to `.config/`, with
   `{name}` for its name in the site config
   (`"lsdocs/{name}/settings.toml"`).
+- Hooks: `plugin:hook({ id=, scope=, stage=, reads=, writes=, before=,
+  after= }, f)`. `scope` is `lsdocs.Scope.DOCUMENT` or `.PROJECT`, `stage`
+  one of `lsdocs.Stage.STRUCTURE`, `.RESOLVE`, `.DECORATE`, `.ASSEMBLE`.
+  `reads` and `writes` list `lsdocs.Node.SECTION` (one member per core node
+  kind), `lsdocs.custom(kind)`, `lsdocs.metadata(key)`, `lsdocs.Export(name)`,
+  `lsdocs.DOCUMENTS` and `lsdocs.ANY`; leaving one out means anything, so a
+  document hook without `writes` is a rewrite hook. Bad names raise a Lua
+  error. `f(params, ctx)` gets `{ hook, document }` (a project hook only
+  `{ hook }`). A document hook that writes no node kind returns `{ metadata,
+  exports }` (`lsdocs.null` removes a metadata key; returning a document is
+  an error); one that writes a node kind or `ANY` returns the document,
+  alone or under `document`; a project hook returns `{ exports, documents,
+  files }`. Any may add `diagnostics` and `dependencies`. `ctx:export(handle)`
+  reads an export the hook declares in `reads`, as delivered.
+  `plugin:defines({ nodes=, directives=, roles= })` declares definitions.
 - Handlers, each `function(params, ctx)` returning the result:
-  `plugin:parse(extensions, f)`, `plugin:read(f)`,
-  `plugin:transform(nodes, f)`, `plugin:render(formats, f)`,
-  `plugin:render_all(f)`. `params` is the request as the protocol schema
-  shapes it. Shorthand results: `parse` and `transform` may return the
-  document alone; `read` any value (taken as `data`); `render` a string
-  (taken as `output`, with `extension` set to the format); `render_all` a
-  list of files.
+  `plugin:parse(extensions, f)`, `plugin:render(formats, f)`. `params` is the
+  request as the protocol schema shapes it. Shorthand results: `parse` may
+  return the document alone; `render` a string (taken as `output`, with
+  `extension` set to the format). The older `plugin:read(f)`,
+  `plugin:transform(nodes, f)` and `plugin:render_all(f)` (a list of files)
+  still work but are deprecated: declare hooks instead.
 - `ctx.project` (`root`, `source_dir`, `files`), `ctx.site` (`title`,
   `base_url`), `ctx.settings` (each config
   file mapped to its text; a missing one is `nil`), `ctx.config` (`dir`,

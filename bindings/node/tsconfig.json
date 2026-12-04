@@ -10,5 +10,5 @@
     "types": ["node"],
     "skipLibCheck": false
   },
-  "include": ["examples/**/*.js", "index.d.ts", "testing.d.ts"]
+  "include": ["examples/**/*.js", "index.d.ts", "testing.d.ts", "test/types.test-d.ts"]
 }

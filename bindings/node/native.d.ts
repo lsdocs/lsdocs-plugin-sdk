@@ -26,6 +26,13 @@ export declare class NativePlugin {
   setRender(formats: Array<string>, handler: (arg: string) => Promise<string>): void
   /** Sets the `render/transform/all` handler, which returns site-wide files. */
   setRenderAll(handler: (arg: string) => Promise<string>): void
+  /**
+   * Declares a hook: `decl` is a `HookDecl` as JSON. Fails (as an
+   * `InvalidArg` error) on a declaration the SDK rejects.
+   */
+  addHook(decl: string, handler: (arg: string) => Promise<string>): void
+  /** Sets what the plugin defines: `Defines` as JSON. */
+  setDefines(defines: string): void
   /** The capabilities reported to the host, as JSON. */
   capabilities(): string
 }
@@ -35,7 +42,16 @@ export declare class NativePlugin {
  * Arguments are JSON; resolves to JSON `{"result", "events"}`. For tests;
  * see `@lsdocs/plugin/testing`.
  */
-export declare function call(plugin: NativePlugin, method: string, params: string, site?: string | undefined | null, settings?: string | undefined | null, config?: string | undefined | null, project?: string | undefined | null): Promise<string>
+export declare function call(plugin: NativePlugin, method: string, params: string, site?: string | undefined | null, settings?: string | undefined | null, config?: string | undefined | null, project?: string | undefined | null, exports?: string | undefined | null): Promise<string>
+
+/**
+ * Checks the name in a piece of data: `kind` is "node", "metadata" or
+ * "export"; fails (as an `InvalidArg` error) if `name` is malformed.
+ */
+export declare function checkData(kind: string, name: string): void
+
+/** The core node kinds, as the `type` strings of their nodes. */
+export declare function nodeKinds(): Array<string>
 
 /** Protocol version spoken by this package. */
 export declare const PROTOCOL_VERSION: string
