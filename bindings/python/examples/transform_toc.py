@@ -16,7 +16,7 @@ from __future__ import annotations
 import tomllib
 from typing import Any
 
-from lsdocs_plugin import Context, Plugin
+from lsdocs_plugin import Context, Metadata, Node as Kind, Plugin, Scope, Stage
 
 # Its settings are lsdocs' own plugin's: `.config/lsdocs/<name>/settings.toml`.
 SETTINGS = "lsdocs/{name}/settings.toml"
@@ -61,13 +61,6 @@ def entries(nodes: list[Node], depth: int) -> list[dict[str, Any]]:
     return out
 
 
-@plugin.read
-def read(params: dict[str, Any], ctx: Context) -> Any:
-    text = ctx.settings.get(SETTINGS.format(name=ctx.config["name"]))
-    settings = tomllib.loads(text) if text else {}
-    return {"sections": entries(params["document"]["children"], settings.get("depth", 3))}
-
-
 def link_list(items: list[dict[str, Any]]) -> Node:
     """A list of links to ``items``, with each item's children nested inside
     it."""
@@ -91,22 +84,29 @@ def link_list(items: list[dict[str, Any]]) -> Node:
     return {"type": "list", "children": out}
 
 
-@plugin.transform(nodes=["section"])
-def apply(params: dict[str, Any], ctx: Context) -> Node:
+# Reads the section tree; writes the `toc` metadata, and with `inline = true`
+# the nodes of the inserted list (declared either way: it only adds ordering).
+@plugin.hook(
+    "toc",
+    scope=Scope.DOCUMENT,
+    stage=Stage.DECORATE,
+    reads=[Kind.SECTION, Kind.HEADING],
+    writes=[Metadata("toc"), Kind.LIST, Kind.LIST_ITEM, Kind.PARAGRAPH, Kind.LINK],
+)
+def toc(params: dict[str, Any], ctx: Context) -> Node:
     document = params["document"]
-    collected = params.get("collected") or {}
-    sections = (collected.get(document["source"]) or {}).get("sections", [])
+    text = ctx.settings.get(SETTINGS.format(name=ctx.config["name"]))
+    settings = tomllib.loads(text) if text else {}
+    sections = entries(document["children"], settings.get("depth", 3))
     if sections:
         rest = sections[1:]
         first = sections[0]
         entries_ = (first["children"] if first["level"] == 1 else [first]) + rest
         if entries_:
             document.setdefault("metadata", {})["toc"] = entries_
-        text = ctx.settings.get(SETTINGS.format(name=ctx.config["name"]))
-        inline = (tomllib.loads(text) if text else {}).get("inline", False)
         items = first["children"] + rest
         title = next((n for n in document["children"] if n["type"] == "section"), None)
-        if inline and items and title is not None:
+        if settings.get("inline", False) and items and title is not None:
             children = title["children"]
             at = 1 if children and children[0]["type"] == "heading" else 0
             children.insert(at, {"type": "custom", "kind": "toc", "children": [link_list(items)]})

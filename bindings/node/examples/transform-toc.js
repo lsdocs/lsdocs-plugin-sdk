@@ -19,7 +19,7 @@
 /** @typedef {{ id: string, title: string, level: number, children: Entry[] }} Entry */
 
 /** @type {typeof import('..')} */
-const { definePlugin } = require('..')
+const { definePlugin, Scope, Stage, Node: Kind, metadata } = require('..')
 
 /**
  * @param {Node[]} nodes
@@ -105,35 +105,37 @@ const plugin = definePlugin({
   name: 'transform-toc-js',
   version: '0.1.0',
   configFiles: [SETTINGS],
-
-  read(params, ctx) {
-    const depth = depthIn(ctx.settings?.[SETTINGS.replace('{name}', ctx.config.name)])
-    return { sections: entries(params.document.children, depth) }
-  },
-
-  transform: {
-    nodes: ['section'],
-    handler(params, ctx) {
-      const { document } = params
-      const collected = /** @type {Record<string, { sections?: Entry[] }>} */ (params.collected ?? {})
-      const sections = collected[document.source]?.sections ?? []
-      if (sections.length > 0) {
-        const first = sections[0]
-        const rest = sections.slice(1)
-        const listed = [...(first.level === 1 ? first.children : [first]), ...rest]
-        if (listed.length > 0) document.metadata = { ...document.metadata, toc: listed }
-        const inline = inlineIn(ctx.settings?.[SETTINGS.replace('{name}', ctx.config.name)])
-        const items = [...first.children, ...rest]
-        const title = document.children.find((n) => n.type === 'section')
-        if (inline && items.length > 0 && title && 'children' in title) {
-          const at = title.children[0]?.type === 'heading' ? 1 : 0
-          title.children.splice(at, 0, { type: 'custom', kind: 'toc', children: [linkList(items)] })
-        }
-      }
-      return document
-    },
-  },
 })
+
+// Reads the section tree; writes the `toc` metadata, and with `inline = true`
+// the nodes of the inserted list (declared either way: it only adds ordering).
+plugin.hook(
+  {
+    id: 'toc',
+    scope: Scope.DOCUMENT,
+    stage: Stage.DECORATE,
+    reads: [Kind.SECTION, Kind.HEADING],
+    writes: [metadata('toc'), Kind.LIST, Kind.LIST_ITEM, Kind.PARAGRAPH, Kind.LINK],
+  },
+  (params, ctx) => {
+    const { document } = params
+    const text = ctx.settings?.[SETTINGS.replace('{name}', ctx.config.name)]
+    const sections = entries(document.children, depthIn(text))
+    if (sections.length > 0) {
+      const first = sections[0]
+      const rest = sections.slice(1)
+      const listed = [...(first.level === 1 ? first.children : [first]), ...rest]
+      if (listed.length > 0) document.metadata = { ...document.metadata, toc: listed }
+      const items = [...first.children, ...rest]
+      const title = document.children.find((n) => n.type === 'section')
+      if (inlineIn(text) && items.length > 0 && title && 'children' in title) {
+        const at = title.children[0]?.type === 'heading' ? 1 : 0
+        title.children.splice(at, 0, { type: 'custom', kind: 'toc', children: [linkList(items)] })
+      }
+    }
+    return document
+  },
+)
 
 module.exports = plugin
 
