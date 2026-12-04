@@ -636,6 +636,16 @@ impl<S> Hook<S> {
         self.read(Data::Any(Empty {}))
     }
 
+    /// Reads the documents other hooks generate. Generated documents reach
+    /// only hooks related to their generator, and this relates the hook to
+    /// every hook that writes `documents` (see `writes_documents` on a
+    /// project hook), so the documents those generate reach it. It is not a
+    /// node filter: combine it with [`reads_nodes`](Self::reads_nodes) to
+    /// still only be sent documents with those kinds.
+    pub fn reads_documents(self) -> Self {
+        self.read(Data::Documents(Empty {}))
+    }
+
     /// Writes these metadata keys.
     pub fn writes_metadata(mut self, keys: &[&str]) -> Self {
         for key in keys {
@@ -1152,8 +1162,26 @@ pub(crate) fn exports_read(decl: &HookDecl) -> Vec<String> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::Kind;
+    use super::{Hook, Kind, Stage, check_decl};
     use lsdocs_doctree::Node;
+
+    #[test]
+    fn reads_documents_wire_json() {
+        for hook in [
+            Hook::project("p", Stage::Assemble).reads_documents().decl(),
+            Hook::document("d", Stage::Structure)
+                .reads_documents()
+                .decl(),
+            Hook::document("r", Stage::Structure)
+                .writes_any()
+                .reads_documents()
+                .decl(),
+        ] {
+            check_decl(&hook).unwrap();
+            let json = serde_json::to_value(&hook).unwrap();
+            assert_eq!(json["reads"], serde_json::json!([{"documents": {}}]));
+        }
+    }
 
     /// The `type` const of each variant of `Node`'s schema, minus `custom`
     /// (plugin-defined kinds are not core kinds).
