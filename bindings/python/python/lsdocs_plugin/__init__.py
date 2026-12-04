@@ -229,9 +229,9 @@ class Plugin:
         """Registers a hook: ``id`` is unique within the plugin. ``reads``
         and ``writes`` list the :class:`Node` kinds, :class:`Custom` kinds,
         :class:`Metadata` keys, :class:`Export` names, :data:`DOCUMENTS` and
-        :data:`ANY` it reads and writes; leave one out to mean anything (but
-        a document hook without ``writes`` writes nothing). A document hook
-        is only sent documents containing a node kind it reads. ``before``
+        :data:`ANY` it reads and writes; leave one out to mean anything (so a
+        document hook without ``writes`` may write anything: it is a rewrite
+        hook and returns a document). A document hook is only sent documents containing a node kind it reads. ``before``
         and ``after`` are hooks it must run before or after, as
         ``"<plugin>/<id>"`` or ``"<plugin>/*"``. See the module docs for
         what the handler gets and returns."""
