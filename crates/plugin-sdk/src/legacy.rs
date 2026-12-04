@@ -195,9 +195,22 @@ impl Part {
 }
 
 /// The export a legacy transformer's `read` hook writes:
-/// `<config name>.collected`.
+/// `<config name>.collected`, with every character of the config name
+/// that an export name cannot have (any but ASCII letters, digits, `.`,
+/// `_` and `-`) replaced by `_`, since config names may be any string.
 fn collected_export(config: &ConfigInfo) -> String {
-    format!("{}.collected", config.name)
+    let name: String = config
+        .name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("{name}.collected")
 }
 
 /// The host's export of rendered pages.
@@ -422,7 +435,7 @@ impl Plugin {
                     ctx.exports
                         .raw(&collected_export(ctx.config()))
                         .map(|v| (*v).clone())
-                        .unwrap_or_default()
+                        .unwrap_or_else(|| Value::Object(Default::default()))
                 } else {
                     Value::Null
                 };
@@ -475,11 +488,13 @@ impl Plugin {
                     PluginError::new(format!("cannot decode the export `{PAGES}`: {e}"))
                 })?;
                 // The pages do not say their format: the renderer's first,
-                // as the host renders in it, else HTML.
+                // as the host renders in it; without one, the extension of
+                // the first page's path; else HTML.
                 let format = self
                     .renderer
                     .as_ref()
                     .and_then(|r| r.formats().into_iter().next())
+                    .or_else(|| pages.first().and_then(|p| extension(&p.path)))
                     .unwrap_or_else(|| "html".into());
                 let result = self
                     .render_all(RenderTransformAllParams { format, pages }, ctx)
@@ -495,6 +510,15 @@ impl Plugin {
                 part.id()
             ))),
         }
+    }
+}
+
+/// The extension of the last segment of `path`, if it has one.
+fn extension(path: &str) -> Option<String> {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    match file.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => Some(ext.to_owned()),
+        _ => None,
     }
 }
 

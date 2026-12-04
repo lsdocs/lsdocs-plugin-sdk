@@ -29,8 +29,9 @@ adapt idioms.
   are written by hand, not generated from the protocol's schemas.
 - Free-threaded Python builds have never been tried.
 - Rust `legacy`: the `files` hook (from `Renderer::render_all` or
-  `OutputFiles`) passes the renderer's first format (else `html`) as
-  `format`, since the `pages` export does not carry one.
+  `OutputFiles`) passes the renderer's first format as `format` (without
+  a renderer, the first page's extension, else `html`), since the
+  `pages` export does not carry one.
 - `testing::run_hooks` skips `assemble` hooks (there are no rendered
   pages) and drops project hooks' diagnostics.
 - Lua: handlers are plain functions, one at a time (no async handlers);

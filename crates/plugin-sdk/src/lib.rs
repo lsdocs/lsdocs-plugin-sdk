@@ -1495,6 +1495,112 @@ mod tests {
     }
 
     #[test]
+    fn legacy_export_names_are_valid_for_any_config_name() {
+        use lsdocs_protocol::Data;
+        let plugin = Plugin::new("toc", "1.0.0").transformer(Headings);
+        let setup = named("My Plugin/x");
+        assert!(plugin.setup(&setup.params).is_ok());
+        let hooks = plugin.capabilities_for(&setup).hooks;
+        let export = Data::Export("My_Plugin_x.collected".into());
+        assert!(
+            hooks[1].reads.as_ref().unwrap().contains(&export),
+            "{hooks:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_apply_gets_an_empty_map_when_nothing_was_collected() {
+        struct Echo;
+        impl Transformer for Echo {
+            const READS: bool = true;
+            async fn apply(
+                &self,
+                params: RenderTransformEachParams,
+                _ctx: &Context,
+            ) -> PluginResult<RenderTransformEachResult> {
+                let mut document = params.document;
+                document
+                    .metadata
+                    .insert("collected".into(), params.collected);
+                Ok(RenderTransformEachResult {
+                    document,
+                    ..Default::default()
+                })
+            }
+        }
+        let plugin = Plugin::new("echo", "1.0.0").transformer(Echo);
+        let ctx = testing::context(&named("echo"));
+        let result = plugin
+            .hook_document(
+                lsdocs_protocol::HookDocumentParams {
+                    hook: "apply".into(),
+                    document: doc(),
+                },
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            result.document.unwrap().metadata["collected"],
+            serde_json::json!({})
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_files_without_a_renderer_take_the_pages_extension() {
+        struct Format;
+        impl OutputFiles for Format {
+            async fn files(
+                &self,
+                params: RenderTransformAllParams,
+                _ctx: &Context,
+            ) -> PluginResult<RenderTransformAllResult> {
+                Ok(RenderTransformAllResult {
+                    files: vec![lsdocs_protocol::OutputFile {
+                        path: "format.txt".into(),
+                        output: params.format.into_bytes(),
+                    }],
+                    ..Default::default()
+                })
+            }
+        }
+        let plugin = Plugin::new("x", "0").output_files(Format);
+        let run = |pages: Vec<lsdocs_protocol::RenderedPage>| {
+            let plugin = &plugin;
+            async move {
+                let ctx = testing::context(&init_params());
+                plugin
+                    .export(
+                        lsdocs_protocol::ExportParams {
+                            name: "pages".into(),
+                            value: serde_json::to_value(&pages).unwrap(),
+                        },
+                        &ctx,
+                    )
+                    .await
+                    .unwrap();
+                let result = plugin
+                    .hook_project(
+                        lsdocs_protocol::HookProjectParams {
+                            hook: "files".into(),
+                        },
+                        &ctx,
+                    )
+                    .await
+                    .unwrap();
+                String::from_utf8(result.files[0].output.clone()).unwrap()
+            }
+        };
+        let page = lsdocs_protocol::RenderedPage {
+            source: "index.md".into(),
+            path: "index.xml".into(),
+            ..Default::default()
+        };
+        assert_eq!(run(vec![page]).await, "xml");
+        assert_eq!(run(vec![]).await, "html");
+    }
+
+    #[test]
     fn legacy_syntax_becomes_definitions() {
         use lsdocs_protocol::DirectiveSyntax;
         let plugin = Plugin::new("note", "1.0.0").syntax(|_| Syntax {
