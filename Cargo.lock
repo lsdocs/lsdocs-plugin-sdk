@@ -352,7 +352,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-protocol"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#733f75a6d088562ae2249a62507c7a0482e379c6"
+source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=feat%2Fhook-graph#7a3967db43b169b93d17fae63cac895cb90fdff2"
 dependencies = [
  "lsdocs-doctree",
  "rmp-serde",
