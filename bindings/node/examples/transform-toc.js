@@ -19,7 +19,7 @@
 /** @typedef {{ id: string, title: string, level: number, children: Entry[] }} Entry */
 
 /** @type {typeof import('..')} */
-const { definePlugin, Scope, Stage, Node: Kind, metadata } = require('..')
+const { custom, definePlugin, Scope, Stage, Node: Kind, metadata } = require('..')
 
 /**
  * @param {Node[]} nodes
@@ -108,14 +108,15 @@ const plugin = definePlugin({
 })
 
 // Reads the section tree; writes the `toc` metadata, and with `inline = true`
-// the nodes of the inserted list (declared either way: it only adds ordering).
+// the `custom:toc` node inserted into the first section and the list nodes
+// inside it (declared either way: it only adds ordering).
 plugin.hook(
   {
     id: 'toc',
     scope: Scope.DOCUMENT,
     stage: Stage.DECORATE,
     reads: [Kind.SECTION, Kind.HEADING],
-    writes: [metadata('toc'), Kind.LIST, Kind.LIST_ITEM, Kind.PARAGRAPH, Kind.LINK],
+    writes: [metadata('toc'), custom('toc'), Kind.LIST, Kind.LIST_ITEM, Kind.PARAGRAPH, Kind.LINK, Kind.TEXT],
   },
   (params, ctx) => {
     const { document } = params

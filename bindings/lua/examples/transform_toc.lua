@@ -119,8 +119,8 @@ local function concat(a, b, from)
 end
 
 -- Reads the section tree; writes the `toc` metadata, and with `inline =
--- true` the nodes of the inserted list (declared either way: it only adds
--- ordering).
+-- true` the `custom:toc` node inserted into the first section and the list
+-- nodes inside it (declared either way: it only adds ordering).
 plugin:hook({
   id = "toc",
   scope = lsdocs.Scope.DOCUMENT,
@@ -128,10 +128,12 @@ plugin:hook({
   reads = { lsdocs.Node.SECTION, lsdocs.Node.HEADING },
   writes = {
     lsdocs.metadata("toc"),
+    lsdocs.custom("toc"),
     lsdocs.Node.LIST,
     lsdocs.Node.LIST_ITEM,
     lsdocs.Node.PARAGRAPH,
     lsdocs.Node.LINK,
+    lsdocs.Node.TEXT,
   },
 }, function(params, ctx)
   local document = params.document

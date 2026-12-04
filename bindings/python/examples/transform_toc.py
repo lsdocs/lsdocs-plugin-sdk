@@ -16,7 +16,7 @@ from __future__ import annotations
 import tomllib
 from typing import Any
 
-from lsdocs_plugin import Context, Metadata, Node as Kind, Plugin, Scope, Stage
+from lsdocs_plugin import Context, Custom, Metadata, Node as Kind, Plugin, Scope, Stage
 
 # Its settings are lsdocs' own plugin's: `.config/lsdocs/<name>/settings.toml`.
 SETTINGS = "lsdocs/{name}/settings.toml"
@@ -85,13 +85,22 @@ def link_list(items: list[dict[str, Any]]) -> Node:
 
 
 # Reads the section tree; writes the `toc` metadata, and with `inline = true`
-# the nodes of the inserted list (declared either way: it only adds ordering).
+# the `custom:toc` node inserted into the first section and the list nodes
+# inside it (declared either way: it only adds ordering).
 @plugin.hook(
     "toc",
     scope=Scope.DOCUMENT,
     stage=Stage.DECORATE,
     reads=[Kind.SECTION, Kind.HEADING],
-    writes=[Metadata("toc"), Kind.LIST, Kind.LIST_ITEM, Kind.PARAGRAPH, Kind.LINK],
+    writes=[
+        Metadata("toc"),
+        Custom("toc"),
+        Kind.LIST,
+        Kind.LIST_ITEM,
+        Kind.PARAGRAPH,
+        Kind.LINK,
+        Kind.TEXT,
+    ],
 )
 def toc(params: dict[str, Any], ctx: Context) -> Node:
     document = params["document"]
