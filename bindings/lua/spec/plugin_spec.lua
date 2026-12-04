@@ -101,10 +101,22 @@ end
 
 local tests = {}
 
+local function hook_ids(plugin)
+  local ids = {}
+  for i, hook in ipairs(plugin:capabilities().hooks or {}) do
+    ids[i] = hook.id
+  end
+  return ids
+end
+
 function tests.capabilities_follow_the_handlers()
-  same(make_plugin():capabilities(), {
+  local plugin = make_plugin()
+  -- The transformer runs as the legacy hooks.
+  same(hook_ids(plugin), { "read", "conclude", "apply" }, "hooks")
+  local capabilities = plugin:capabilities()
+  capabilities.hooks = nil
+  same(capabilities, {
     parse = { extensions = { "txt" } },
-    transform = { nodes = { "text" }, each = true },
     render = { formats = { "txt", "bin" } },
     max_concurrency = 1,
   }, "capabilities")
@@ -155,7 +167,7 @@ end
 
 function tests.render_all_returns_extra_files()
   local plugin = make_plugin()
-  same(plugin:capabilities().render.all, nil, "no all yet")
+  same(hook_ids(plugin), { "read", "conclude", "apply" }, "no files hook yet")
   plugin:render_all(function(params)
     local paths = {}
     for i, page in ipairs(params.pages) do
@@ -167,7 +179,7 @@ function tests.render_all_returns_extra_files()
       { path = "raw.bin", output = "\0\255" },
     }
   end)
-  same(plugin:capabilities().render.all, true, "all")
+  same(hook_ids(plugin), { "read", "conclude", "apply", "files" }, "files hook")
   local pages = { { source = "a.txt", path = "a.txt" }, { source = "b.txt", path = "b.txt" } }
   local result = lsdocs.call(plugin, "render/transform/all", { pages = pages, format = "txt" })
   same(result, {

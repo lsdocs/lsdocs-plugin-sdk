@@ -935,6 +935,8 @@ pub struct BoxedHook(pub(crate) HookFn);
 pub(crate) enum HookFn {
     Document(Box<dyn DynDocumentHook>),
     Project(Box<dyn DynProjectHook>),
+    /// A hook of the legacy parts, which the plugin runs itself.
+    Legacy(crate::legacy::Part),
 }
 
 /// Object-safe document hook.

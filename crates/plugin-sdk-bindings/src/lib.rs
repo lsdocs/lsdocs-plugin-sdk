@@ -29,6 +29,8 @@ use lsdocs_plugin_sdk::protocol::{
     RenderTransformEachResult,
 };
 pub use lsdocs_plugin_sdk::{BoxFuture, Context, Event, Plugin};
+// The bindings still describe plugins with the legacy transform API.
+#[allow(deprecated)]
 use lsdocs_plugin_sdk::{OutputFiles, Parser, PluginError, PluginResult, Renderer, Transformer};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -250,6 +252,7 @@ impl DynTransformer {
     }
 }
 
+#[allow(deprecated)]
 impl Transformer for DynTransformer {
     fn nodes(&self) -> Vec<String> {
         self.nodes.clone()
@@ -268,6 +271,7 @@ impl Transformer for DynTransformer {
 /// constant, so reading and non-reading handlers need distinct types.
 struct Collecting(DynTransformer);
 
+#[allow(deprecated)]
 impl Transformer for Collecting {
     const READS: bool = true;
 
@@ -319,6 +323,7 @@ impl Renderer for DynRenderer {
 /// A `render_all` handler without a renderer: [`OutputFiles`].
 struct FilesOnly(Handler);
 
+#[allow(deprecated)]
 impl OutputFiles for FilesOnly {
     async fn files(
         &self,
@@ -482,11 +487,13 @@ mod tests {
 
     #[test]
     fn capabilities_come_from_the_handlers() {
+        let ids = |caps: &lsdocs_plugin_sdk::protocol::Capabilities| {
+            caps.hooks.iter().map(|h| h.id.clone()).collect::<Vec<_>>()
+        };
         let caps = sample().into_plugin().capabilities();
-        assert_eq!(caps.parse.unwrap().extensions, ["txt"]);
-        let t = caps.transform.unwrap();
-        assert!(t.each);
-        assert_eq!(t.nodes, ["text"]);
+        assert_eq!(caps.parse.as_ref().unwrap().extensions, ["txt"]);
+        assert_eq!(ids(&caps), ["read", "conclude", "apply"]);
+        assert_eq!(caps.hooks[2].node_filter(), ["text"]);
         assert_eq!(caps.render.unwrap().formats, ["txt"]);
         assert_eq!(caps.max_concurrency, Some(1));
 
@@ -494,7 +501,7 @@ mod tests {
             read: None,
             ..sample()
         };
-        assert!(!no_read.into_plugin().capabilities().transform.unwrap().each);
+        assert_eq!(ids(&no_read.into_plugin().capabilities()), ["apply"]);
     }
 
     #[tokio::test]
@@ -549,9 +556,9 @@ mod tests {
             ..sample()
         }
         .into_plugin();
-        let render = plugin.capabilities().render.unwrap();
-        assert!(render.formats.is_empty());
-        assert!(render.all);
+        let caps = plugin.capabilities();
+        assert!(caps.render.is_none());
+        assert!(caps.hooks.iter().any(|h| h.id == "files"));
         let result = plugin
             .render_all(RenderTransformAllParams::default(), &ctx())
             .await
@@ -574,8 +581,9 @@ mod tests {
             ..sample()
         };
         let plugin = plugin.into_plugin();
-        assert!(plugin.capabilities().render.unwrap().all);
-        assert!(!sample().into_plugin().capabilities().render.unwrap().all);
+        let has_files = |p: &Plugin| p.capabilities().hooks.iter().any(|h| h.id == "files");
+        assert!(has_files(&plugin));
+        assert!(!has_files(&sample().into_plugin()));
         let result = plugin
             .render_all(
                 RenderTransformAllParams {
