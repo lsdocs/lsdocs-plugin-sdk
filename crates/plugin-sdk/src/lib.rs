@@ -45,7 +45,9 @@ use std::sync::{Arc, OnceLock, PoisonError};
 
 pub mod config;
 pub mod fragment;
+pub mod hooks;
 pub mod links;
+pub use hooks::Kind;
 pub use lsdocs_protocol as protocol;
 pub use lsdocs_protocol::doctree;
 use lsdocs_protocol::doctree::Value;
