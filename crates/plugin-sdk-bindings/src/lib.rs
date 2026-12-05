@@ -12,10 +12,8 @@
 //!
 //! | Handler | May return instead of the full result |
 //! |---|---|
-//! | parse, apply | the document alone (an object with `children` but no `document`) |
-//! | read | any value, taken as `data` |
+//! | parse | the document alone (an object with `children` but no `document`) |
 //! | render | a string, taken as `output`, with `extension` set to the format |
-//! | render_all | a list, taken as `files` |
 //!
 //! Hook handlers take `{"hook": <id>, "document": <document>}` (a project
 //! hook only `{"hook": <id>}`) and return a map, or null for nothing:
@@ -30,8 +28,9 @@
 //! the first two a document hook is follows from its declaration's
 //! `writes` (omitted counts as anything).
 //!
-//! Binary output (`output` of `render` and of each `render/transform/all` file) may be
-//! a string or bytes; bindings pass bytes as a list of byte values.
+//! Binary output (`output` of `render` and of each file a project hook
+//! returns) may be a string or bytes; bindings pass bytes as a list of
+//! byte values.
 
 use std::fmt;
 use std::sync::Arc;
@@ -41,14 +40,10 @@ use lsdocs_plugin_sdk::hooks::{
     DocumentOutput, InspectDocument, ProjectOutput, RewriteDocument, RunProject,
 };
 use lsdocs_plugin_sdk::protocol::{
-    Defines, Diagnostic, HookDecl, OutputFile, ParseParams, ParseResult, ParseTransformEachParams,
-    ParseTransformEachResult, RenderParams, RenderResult, RenderTransformAllParams,
-    RenderTransformAllResult, RenderTransformEachParams, RenderTransformEachResult,
+    Defines, Diagnostic, HookDecl, OutputFile, ParseParams, ParseResult, RenderParams, RenderResult,
 };
 pub use lsdocs_plugin_sdk::{BoxFuture, Context, Event, Plugin};
-// The bindings still describe plugins with the legacy transform API.
-#[allow(deprecated)]
-use lsdocs_plugin_sdk::{OutputFiles, Parser, PluginError, PluginResult, Renderer, Transformer};
+use lsdocs_plugin_sdk::{Parser, PluginError, PluginResult, Renderer};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 pub use serde_json::Value;
@@ -69,14 +64,8 @@ pub struct DynamicPlugin {
     pub max_concurrency: Option<u32>,
     /// File extensions and the `parse` handler.
     pub parse: Option<(Vec<String>, Handler)>,
-    /// The `parse/transform/each` handler; only used with `apply`.
-    pub read: Option<Handler>,
-    /// Node kinds selected and the `render/transform/each` handler.
-    pub apply: Option<(Vec<String>, Handler)>,
     /// Output formats and the `render` handler.
     pub render: Option<(Vec<String>, Handler)>,
-    /// The `render/transform/all` handler; only used with `render`.
-    pub render_all: Option<Handler>,
     /// The settings files the plugin reads, relative to `.config/`, with
     /// `{name}` standing for its name in the project config
     /// (`lsdocs/{name}/settings.toml`). They are read at `initialize`; the
@@ -98,10 +87,7 @@ impl fmt::Debug for DynamicPlugin {
             .field("name", &self.name)
             .field("version", &self.version)
             .field("parse", &self.parse.as_ref().map(|(e, _)| e))
-            .field("read", &self.read.is_some())
-            .field("apply", &self.apply.as_ref().map(|(n, _)| n))
             .field("render", &self.render.as_ref().map(|(f, _)| f))
-            .field("render_all", &self.render_all.is_some())
             .field("config_files", &self.config_files)
             .field(
                 "hooks",
@@ -129,20 +115,6 @@ impl DynamicPlugin {
                 handler,
             });
         }
-        if let Some((nodes, apply)) = self.apply {
-            plugin = match self.read {
-                Some(read) => plugin.transformer(Collecting(DynTransformer {
-                    nodes,
-                    read: Some(read),
-                    apply,
-                })),
-                None => plugin.transformer(DynTransformer {
-                    nodes,
-                    read: None,
-                    apply,
-                }),
-            };
-        }
         for (decl, handler) in self.hooks {
             plugin = plugin.dynamic_hook(
                 decl.clone(),
@@ -155,15 +127,9 @@ impl DynamicPlugin {
         if let Some(defines) = self.defines {
             plugin = plugin.defines(move |_| defines.clone());
         }
-        plugin = match (self.render, self.render_all) {
-            (Some((formats, handler)), Some(all)) => {
-                plugin.renderer(AllRenderer(DynRenderer { formats, handler }, all))
-            }
-            (Some((formats, handler)), None) => plugin.renderer(DynRenderer { formats, handler }),
-            // `render_all` alone: output files, no rendering.
-            (None, Some(all)) => plugin.output_files(FilesOnly(all)),
-            (None, None) => plugin,
-        };
+        if let Some((formats, handler)) = self.render {
+            plugin = plugin.renderer(DynRenderer { formats, handler });
+        }
         plugin
     }
 }
@@ -249,94 +215,6 @@ impl Parser for DynParser {
     }
 }
 
-struct DynTransformer {
-    nodes: Vec<String>,
-    read: Option<Handler>,
-    apply: Handler,
-}
-
-impl DynTransformer {
-    async fn do_read(
-        &self,
-        params: ParseTransformEachParams,
-        ctx: &Context,
-    ) -> PluginResult<ParseTransformEachResult> {
-        let Some(handler) = &self.read else {
-            return Ok(ParseTransformEachResult::default());
-        };
-        call(
-            handler,
-            "parse/transform/each",
-            &params,
-            ctx,
-            |v| match &v {
-                Value::Object(map) if map.contains_key("data") => v,
-                _ => serde_json::json!({ "data": v }),
-            },
-        )
-        .await
-    }
-
-    async fn do_apply(
-        &self,
-        params: RenderTransformEachParams,
-        ctx: &Context,
-    ) -> PluginResult<RenderTransformEachResult> {
-        call(
-            &self.apply,
-            "render/transform/each",
-            &params,
-            ctx,
-            wrap_document,
-        )
-        .await
-    }
-}
-
-#[allow(deprecated)]
-impl Transformer for DynTransformer {
-    fn nodes(&self) -> Vec<String> {
-        self.nodes.clone()
-    }
-
-    async fn apply(
-        &self,
-        params: RenderTransformEachParams,
-        ctx: &Context,
-    ) -> PluginResult<RenderTransformEachResult> {
-        self.do_apply(params, ctx).await
-    }
-}
-
-/// A transformer that answers `parse/transform/each`. `Transformer::READS` is a
-/// constant, so reading and non-reading handlers need distinct types.
-struct Collecting(DynTransformer);
-
-#[allow(deprecated)]
-impl Transformer for Collecting {
-    const READS: bool = true;
-
-    fn nodes(&self) -> Vec<String> {
-        self.0.nodes.clone()
-    }
-
-    async fn read(
-        &self,
-        params: ParseTransformEachParams,
-        ctx: &Context,
-    ) -> PluginResult<ParseTransformEachResult> {
-        self.0.do_read(params, ctx).await
-    }
-
-    async fn apply(
-        &self,
-        params: RenderTransformEachParams,
-        ctx: &Context,
-    ) -> PluginResult<RenderTransformEachResult> {
-        self.0.do_apply(params, ctx).await
-    }
-}
-
 struct DynRenderer {
     formats: Vec<String>,
     handler: Handler,
@@ -355,54 +233,6 @@ impl Renderer for DynRenderer {
                 map.entry("extension").or_insert(Value::String(format));
                 Value::Object(map)
             }
-            other => other,
-        })
-        .await
-    }
-}
-
-/// A `render_all` handler without a renderer: [`OutputFiles`].
-struct FilesOnly(Handler);
-
-#[allow(deprecated)]
-impl OutputFiles for FilesOnly {
-    async fn files(
-        &self,
-        params: RenderTransformAllParams,
-        ctx: &Context,
-    ) -> PluginResult<RenderTransformAllResult> {
-        call(&self.0, "render/transform/all", &params, ctx, |v| match v {
-            Value::Array(files) => serde_json::json!({ "files": files }),
-            Value::Null => serde_json::json!({}),
-            other => other,
-        })
-        .await
-    }
-}
-
-/// A renderer that also handles `render/transform/all`. `Renderer::RENDERS_ALL` is a
-/// constant, so it needs its own type, like [`Collecting`].
-struct AllRenderer(DynRenderer, Handler);
-
-impl Renderer for AllRenderer {
-    const RENDERS_ALL: bool = true;
-
-    fn formats(&self) -> Vec<String> {
-        self.0.formats()
-    }
-
-    async fn render(&self, params: RenderParams, ctx: &Context) -> PluginResult<RenderResult> {
-        self.0.render(params, ctx).await
-    }
-
-    async fn render_all(
-        &self,
-        params: RenderTransformAllParams,
-        ctx: &Context,
-    ) -> PluginResult<RenderTransformAllResult> {
-        call(&self.1, "render/transform/all", &params, ctx, |v| match v {
-            Value::Array(files) => serde_json::json!({ "files": files }),
-            Value::Null => serde_json::json!({}),
             other => other,
         })
         .await
@@ -668,19 +498,6 @@ mod tests {
                     Ok(json!({"children": [{"type": "text", "value": params["text"]}]}))
                 }),
             )),
-            read: Some(handler(|params, _| {
-                Ok(json!(
-                    params["document"]["children"].as_array().unwrap().len()
-                ))
-            })),
-            apply: Some((
-                vec!["text".into()],
-                handler(|params, _| {
-                    let mut doc = params["document"].clone();
-                    doc["children"][0]["value"] = json!(params["collected"].to_string());
-                    Ok(json!({"document": doc}))
-                }),
-            )),
             render: Some((
                 vec!["txt".into()],
                 handler(|params, ctx| {
@@ -691,7 +508,6 @@ mod tests {
                     )))
                 }),
             )),
-            render_all: None,
             hooks: Vec::new(),
             defines: None,
         }
@@ -729,34 +545,43 @@ mod tests {
 
     #[test]
     fn capabilities_come_from_the_handlers() {
-        let ids = |caps: &lsdocs_plugin_sdk::protocol::Capabilities| {
-            caps.hooks.iter().map(|h| h.id.clone()).collect::<Vec<_>>()
-        };
         let caps = sample().into_plugin().capabilities();
         assert_eq!(caps.parse.as_ref().unwrap().extensions, ["txt"]);
-        assert_eq!(ids(&caps), ["read", "conclude", "apply"]);
-        assert_eq!(caps.hooks[2].node_filter(), ["text"]);
+        assert!(caps.hooks.is_empty());
         assert_eq!(caps.render.unwrap().formats, ["txt"]);
         assert_eq!(caps.max_concurrency, Some(1));
+    }
 
-        let no_read = DynamicPlugin {
-            read: None,
-            ..sample()
-        };
-        assert_eq!(ids(&no_read.into_plugin().capabilities()), ["apply"]);
+    /// A project hook in `assemble` writing files from the `pages` export:
+    /// one as text, one as bytes, and one with each page's render data.
+    fn files_hook() -> (HookDecl, Handler) {
+        (
+            decl(
+                json!({"id": "files", "scope": "project", "stage": "assemble",
+                "reads": [{"export": "pages"}], "writes": []}),
+            ),
+            handler(|_, ctx| {
+                let pages = ctx.read_value("pages").map_err(|e| e.to_string())?;
+                let count = pages.as_array().map_or(0, Vec::len);
+                let data = pages[0]["data"].to_string();
+                Ok(json!({"files": [
+                    {"path": "pages.txt", "output": format!("{count} pages")},
+                    {"path": "raw.bin", "output": [0, 255]},
+                    {"path": "data.txt", "output": data},
+                ]}))
+            }),
+        )
     }
 
     #[tokio::test]
-    async fn render_data_passes_through() {
+    async fn render_data_reaches_project_hooks() {
+        use lsdocs_plugin_sdk::protocol::{ExportParams, HookProjectParams, RenderedPage};
         let plugin = DynamicPlugin {
             render: Some((
                 vec!["txt".into()],
                 handler(|_, _| Ok(json!({"output": "x", "data": {"words": 1}}))),
             )),
-            render_all: Some(handler(|params, _| {
-                let data = params["pages"][0]["data"].to_string();
-                Ok(json!([{"path": "data.txt", "output": data}]))
-            })),
+            hooks: vec![files_hook()],
             ..sample()
         }
         .into_plugin();
@@ -772,78 +597,58 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(rendered.data, json!({"words": 1}));
-        let result = plugin
-            .render_all(
-                RenderTransformAllParams {
-                    format: "txt".into(),
-                    pages: vec![lsdocs_plugin_sdk::protocol::RenderedPage {
-                        data: rendered.data,
-                        ..Default::default()
-                    }],
+        let pages = vec![RenderedPage {
+            source: "a.txt".into(),
+            path: "a.txt".into(),
+            data: rendered.data,
+            ..RenderedPage::default()
+        }];
+        plugin
+            .export(
+                ExportParams {
+                    name: "pages".into(),
+                    value: serde_json::to_value(&pages).unwrap(),
                 },
                 &ctx,
             )
             .await
             .unwrap();
-        assert_eq!(result.files[0].output, br#"{"words":1}"#);
+        let result = plugin
+            .hook_project(
+                HookProjectParams {
+                    hook: "files".into(),
+                },
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let files: Vec<(&str, &[u8])> = result
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.output.as_slice()))
+            .collect();
+        assert_eq!(
+            files,
+            [
+                ("pages.txt", &b"1 pages"[..]),
+                ("raw.bin", &[0, 255][..]),
+                ("data.txt", &br#"{"words":1}"#[..]),
+            ]
+        );
     }
 
     #[tokio::test]
-    async fn render_all_without_render_is_output_files() {
+    async fn files_hook_without_render_does_not_render() {
         let plugin = DynamicPlugin {
             render: None,
-            render_all: Some(handler(|_, _| {
-                Ok(json!([{"path": "objects.inv", "output": "x"}]))
-            })),
+            hooks: vec![files_hook()],
             ..sample()
         }
         .into_plugin();
         let caps = plugin.capabilities();
         assert!(caps.render.is_none());
-        assert!(caps.hooks.iter().any(|h| h.id == "files"));
-        let result = plugin
-            .render_all(RenderTransformAllParams::default(), &ctx())
-            .await
-            .unwrap();
-        assert_eq!(result.files[0].path, "objects.inv");
-    }
-
-    #[tokio::test]
-    async fn render_all_handlers() {
-        use lsdocs_plugin_sdk::protocol::RenderedPage;
-        let plugin = DynamicPlugin {
-            render_all: Some(handler(|params, _| {
-                let count = params["pages"].as_array().map_or(0, Vec::len);
-                // A bare list of files; one as text, one as bytes.
-                Ok(json!([
-                    {"path": "pages.txt", "output": format!("{count} pages")},
-                    {"path": "raw.bin", "output": [0, 255]},
-                ]))
-            })),
-            ..sample()
-        };
-        let plugin = plugin.into_plugin();
-        let has_files = |p: &Plugin| p.capabilities().hooks.iter().any(|h| h.id == "files");
-        assert!(has_files(&plugin));
-        assert!(!has_files(&sample().into_plugin()));
-        let result = plugin
-            .render_all(
-                RenderTransformAllParams {
-                    format: "txt".into(),
-                    pages: vec![RenderedPage {
-                        source: "a.txt".into(),
-                        path: "a.txt".into(),
-                        ..RenderedPage::default()
-                    }],
-                },
-                &ctx(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(result.files.len(), 2);
-        assert_eq!(result.files[0].path, "pages.txt");
-        assert_eq!(result.files[0].output, b"1 pages");
-        assert_eq!(result.files[1].output, [0, 255]);
+        let ids: Vec<_> = caps.hooks.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(ids, ["files"]);
     }
 
     #[tokio::test]
@@ -864,24 +669,6 @@ mod tests {
             .unwrap();
         assert_eq!(parsed.document.source, "a.txt", "source is filled in");
         assert_eq!(parsed.document.children, [text("hello")]);
-
-        let collected = plugin
-            .read(ParseTransformEachParams { document: doc() }, &ctx)
-            .await
-            .unwrap();
-        assert_eq!(collected.data, json!(1));
-
-        let applied = plugin
-            .apply(
-                RenderTransformEachParams {
-                    document: doc(),
-                    collected: json!({"a.txt": 1}),
-                },
-                &ctx,
-            )
-            .await
-            .unwrap();
-        assert_eq!(applied.document.children, [text(r#"{"a.txt":1}"#)]);
 
         let rendered = plugin
             .render(
@@ -985,10 +772,7 @@ mod tests {
         let plugin = hooked();
         let caps = plugin.capabilities();
         let ids: Vec<_> = caps.hooks.iter().map(|h| h.id.as_str()).collect();
-        assert_eq!(
-            ids,
-            ["read", "conclude", "apply", "toc", "bad", "shout", "all"]
-        );
+        assert_eq!(ids, ["toc", "bad", "shout", "all"]);
         let ctx = ctx();
         let run = |hook: &str| HookDocumentParams {
             hook: hook.into(),

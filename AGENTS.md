@@ -59,7 +59,7 @@ shows them. `nur ci` runs what CI runs: run it before committing. Tools:
 | Path | What |
 |---|---|
 | `crates/rpc` | msgpack-rpc envelope, framing, `Peer`/`Router`/`Connection`, transports, stdout protection. |
-| `crates/plugin-sdk` | `Parser`/`Transformer`/`Renderer` traits, `Plugin`, `Context`, `serve()`/`main()`. |
+| `crates/plugin-sdk` | `Parser`/`Renderer` traits, hooks, `Plugin`, `Context`, `serve()`/`main()`. |
 | `crates/plugin-sdk-bindings` | Value-based handlers -> SDK `Plugin`; shared by the bindings. |
 | `bindings/python` | `lsdocs-plugin`: pyo3 extension + Python package (`python/lsdocs_plugin`), pytest suite. |
 | `bindings/node` | `@lsdocs/plugin`: napi-rs addon + JS package (`index.js`, `index.d.ts`), `node:test` suite. |

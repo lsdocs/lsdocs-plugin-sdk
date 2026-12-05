@@ -974,8 +974,6 @@ pub struct BoxedHook(pub(crate) HookFn);
 pub(crate) enum HookFn {
     Document(Box<dyn DynDocumentHook>),
     Project(Box<dyn DynProjectHook>),
-    /// A hook of the legacy parts, which the plugin runs itself.
-    Legacy(crate::legacy::Part),
 }
 
 /// Object-safe document hook.
@@ -1113,7 +1111,7 @@ impl<H: RunProject> Handler<Project> for H {
 }
 
 /// Computes a hook's declaration for a session from its config name (a
-/// builder's is fixed; a legacy hook's names its export after it).
+/// builder's is fixed).
 pub(crate) type DeclFn = Box<dyn Fn(&lsdocs_protocol::ConfigInfo) -> HookDecl + Send + Sync>;
 
 /// A hook a plugin holds: its id, its declaration and its handler.

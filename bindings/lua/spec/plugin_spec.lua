@@ -2,6 +2,7 @@
 -- Lua counterpart of the Python package's tests/test_plugin.py). Each
 -- spec file returns a table of test functions, run by tests/specs.rs.
 local lsdocs = require("lsdocs_plugin")
+local Scope, Stage, Node = lsdocs.Scope, lsdocs.Stage, lsdocs.Node
 
 -- Deep equality of plain values, with a path to the first difference.
 local function diff(a, b, path)
@@ -58,6 +59,17 @@ local function doc(...)
   return { source = "a.txt", children = children }
 end
 
+-- Adds the rewrite hook `t` (it declares no reads or writes) running `f`.
+local function rewriting(plugin, f)
+  plugin:hook({ id = "t", scope = Scope.DOCUMENT, stage = Stage.DECORATE }, f)
+  return plugin
+end
+
+-- Runs the hook `t` on `document`.
+local function run_t(plugin, document, options)
+  return lsdocs.call(plugin, "hook/document", { hook = "t", document = document }, options)
+end
+
 local function make_plugin()
   local plugin = lsdocs.plugin("sample", "1.2.3")
 
@@ -70,12 +82,24 @@ local function make_plugin()
     return { children = children }
   end)
 
-  plugin:read(function(params)
-    return #params.document.children
+  local counts = lsdocs.Export("counts")
+  plugin:hook({
+    id = "count",
+    scope = Scope.DOCUMENT,
+    stage = Stage.STRUCTURE,
+    writes = { counts },
+  }, function(params)
+    return { exports = { counts = #params.document.children } }
   end)
 
-  plugin:transform({ "text" }, function(params, ctx)
-    ctx:info("applying with " .. params.collected["a.txt"])
+  plugin:hook({
+    id = "shout",
+    scope = Scope.DOCUMENT,
+    stage = Stage.DECORATE,
+    reads = { Node.TEXT, counts },
+    writes = { Node.TEXT },
+  }, function(params, ctx)
+    ctx:info("shouting with " .. ctx:export(counts)["a.txt"])
     local d = params.document
     for _, node in ipairs(d.children) do
       node.value = node.value:upper()
@@ -111,8 +135,7 @@ end
 
 function tests.capabilities_follow_the_handlers()
   local plugin = make_plugin()
-  -- The transformer runs as the legacy hooks.
-  same(hook_ids(plugin), { "read", "conclude", "apply" }, "hooks")
+  same(hook_ids(plugin), { "count", "shout" }, "hooks")
   local capabilities = plugin:capabilities()
   capabilities.hooks = nil
   same(capabilities, {
@@ -137,19 +160,20 @@ function tests.parse_shorthand_fills_in_the_document()
   same(events, {}, "events")
 end
 
-function tests.read_and_apply()
+function tests.inspect_then_rewrite()
   local plugin = make_plugin()
-  local collected = lsdocs.call(plugin, "parse/transform/each", { document = doc("a", "b") })
-  same(collected, { data = 2 }, "collected")
+  local counted = lsdocs.call(plugin, "hook/document", { hook = "count", document = doc("a", "b") })
+  same(counted, { exports = { counts = 2 } }, "counted")
 
   local result, events = lsdocs.call(
     plugin,
-    "render/transform/each",
-    { document = doc("a", "b"), collected = { ["a.txt"] = 2 } }
+    "hook/document",
+    { hook = "shout", document = doc("a", "b") },
+    { exports = { counts = { ["a.txt"] = 2 } } }
   )
   same(result.document.children, { text("A"), text("B") }, "children")
   same(result.diagnostics, { { severity = "hint", message = "shouted" } }, "diagnostics")
-  same(events, { { kind = "log", level = "info", message = "applying with 2" } }, "events")
+  same(events, { { kind = "log", level = "info", message = "shouting with 2" } }, "events")
 end
 
 function tests.render_strings_and_bytes()
@@ -165,23 +189,35 @@ function tests.render_strings_and_bytes()
   same(result, { output = "hi\0\255", extension = "dat" }, "bin")
 end
 
-function tests.render_all_returns_extra_files()
+function tests.a_project_hook_returns_extra_files()
   local plugin = make_plugin()
-  same(hook_ids(plugin), { "read", "conclude", "apply" }, "no files hook yet")
-  plugin:render_all(function(params)
+  local pages_export = lsdocs.Export("pages")
+  plugin:hook({
+    id = "files",
+    scope = Scope.PROJECT,
+    stage = Stage.ASSEMBLE,
+    reads = { pages_export },
+    writes = {},
+  }, function(_, ctx)
     local paths = {}
-    for i, page in ipairs(params.pages) do
+    for i, page in ipairs(ctx:export(pages_export)) do
       paths[i] = page.path
     end
-    -- A bare list of files.
     return {
-      { path = "index.txt", output = table.concat(paths, "\n") },
-      { path = "raw.bin", output = "\0\255" },
+      files = {
+        { path = "index.txt", output = table.concat(paths, "\n") },
+        { path = "raw.bin", output = "\0\255" },
+      },
     }
   end)
-  same(hook_ids(plugin), { "read", "conclude", "apply", "files" }, "files hook")
+  same(hook_ids(plugin), { "count", "shout", "files" }, "files hook")
   local pages = { { source = "a.txt", path = "a.txt" }, { source = "b.txt", path = "b.txt" } }
-  local result = lsdocs.call(plugin, "render/transform/all", { pages = pages, format = "txt" })
+  local result = lsdocs.call(
+    plugin,
+    "hook/project",
+    { hook = "files" },
+    { exports = { pages = pages } }
+  )
   same(result, {
     files = {
       { path = "index.txt", output = "a.txt\nb.txt" },
@@ -192,18 +228,14 @@ end
 
 function tests.context_settings_progress_and_diagnostics()
   local plugin = lsdocs.plugin("ctx")
-  plugin:transform(nil, function(params, ctx)
+  rewriting(plugin, function(params, ctx)
     ctx:progress("halfway", 50)
     ctx:diagnostic({ severity = "warning", message = "careful", code = "x" })
     ctx:log("debug", "depth=" .. ctx.settings.depth .. " name=" .. ctx.config.name)
     return params.document
   end)
-  local _, events = lsdocs.call(
-    plugin,
-    "render/transform/each",
-    { document = doc() },
-    { settings = { depth = 2 }, config = { dir = "/c", name = "t" } }
-  )
+  local _, events =
+    run_t(plugin, doc(), { settings = { depth = 2 }, config = { dir = "/c", name = "t" } })
   same(events, {
     { kind = "progress", message = "halfway", percentage = 50 },
     {
@@ -216,10 +248,10 @@ end
 
 function tests.errors_carry_their_traceback()
   local plugin = lsdocs.plugin("broken")
-  plugin:transform(nil, function()
+  rewriting(plugin, function()
     error("no good")
   end)
-  local ok, err = pcall(lsdocs.call, plugin, "render/transform/each", { document = doc() })
+  local ok, err = pcall(run_t, plugin, doc())
   same(ok, false, "fails")
   err = tostring(err)
   same(err:find("no good", 1, true) ~= nil, true, "message: " .. err)
@@ -228,49 +260,49 @@ end
 
 function tests.invalid_results_are_reported()
   local plugin = lsdocs.plugin("bad")
-  plugin:transform(nil, function()
+  rewriting(plugin, function()
     return { document = "not a document" }
   end)
   raises(function()
-    lsdocs.call(plugin, "render/transform/each", { document = doc() })
-  end, "invalid render/transform/each result")
+    run_t(plugin, doc())
+  end, "hook `t` returned an invalid document")
 end
 
 function tests.unsupported_values_are_rejected()
   local plugin = lsdocs.plugin("bad")
-  plugin:transform(nil, function()
+  rewriting(plugin, function()
     return { document = print }
   end)
   raises(function()
-    lsdocs.call(plugin, "render/transform/each", { document = doc() })
+    run_t(plugin, doc())
   end, "cannot send a function to lsdocs")
 end
 
 function tests.mixed_tables_are_rejected()
   local plugin = lsdocs.plugin("bad")
-  plugin:transform(nil, function(params)
+  rewriting(plugin, function(params)
     -- selene: allow(mixed_table)
     params.document.metadata = { 1, 2, x = 3 }
     return params.document
   end)
   raises(function()
-    lsdocs.call(plugin, "render/transform/each", { document = doc() })
+    run_t(plugin, doc())
   end, "keys must be strings")
 end
 
 function tests.bad_log_level()
   local plugin = lsdocs.plugin("bad")
-  plugin:transform(nil, function(_, ctx)
+  rewriting(plugin, function(_, ctx)
     ctx:log("loud", "x")
   end)
   raises(function()
-    lsdocs.call(plugin, "render/transform/each", { document = doc() })
+    run_t(plugin, doc())
   end, 'unknown log level "loud"')
 end
 
 function tests.empty_tables_lists_objects_and_null()
   local plugin = lsdocs.plugin("shapes")
-  plugin:transform(nil, function(params)
+  rewriting(plugin, function(params)
     local d = params.document
     -- An empty table is a list, except as `metadata`; object() marks a map.
     d.children = { { type = "paragraph", children = {} } }
@@ -282,7 +314,7 @@ function tests.empty_tables_lists_objects_and_null()
     d.metadata.two = 2.0
     return d
   end)
-  local result = lsdocs.call(plugin, "render/transform/each", { document = doc("x") })
+  local result = run_t(plugin, doc("x"))
   same(#result.document.children[1].children, 0, "children")
   same(next(result.document.metadata.empty_map), nil, "empty map")
   same(result.document.metadata.nothing, nil, "null is nil coming back")
@@ -295,21 +327,25 @@ function tests.config_files_are_read_at_initialize()
   local plugin =
     lsdocs.plugin("cfg", "1.0", { config_files = { "{name}/settings.toml", "{name}/x.ini" } })
   local seen
-  plugin:transform({ "text" }, function(params, ctx)
+  plugin:hook({
+    id = "t",
+    scope = Scope.DOCUMENT,
+    stage = Stage.DECORATE,
+    reads = { Node.TEXT },
+    writes = { Node.TEXT },
+  }, function(params, ctx)
     seen = ctx.settings
     return params.document
   end)
   local config = { dir = "spec", name = "fixtures" }
   local result = lsdocs.call(plugin, "initialize", {}, { config = config })
   same(result.config_files, { "fixtures/settings.toml", "fixtures/x.ini" }, "config_files")
-  lsdocs.call(plugin, "render/transform/each", { document = doc() }, { config = config })
+  run_t(plugin, doc(), { config = config })
   -- A missing file is nil.
   same(seen, { ["fixtures/settings.toml"] = "depth = 4\n" }, "settings")
 end
 
 -- ---- hooks ----
-
-local Scope, Stage, Node = lsdocs.Scope, lsdocs.Stage, lsdocs.Node
 
 function tests.a_hook_declaration_is_sent()
   local plugin = lsdocs.plugin("p", "0.1.0")

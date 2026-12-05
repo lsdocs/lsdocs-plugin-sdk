@@ -1,7 +1,7 @@
 # lsdocs-plugin for Lua
 
 Write [lsdocs] plugins in Lua 5.4 or LuaJIT. A plugin is a set of Lua
-functions handling parse, transform and render requests; the protocol
+functions handling parse and render requests and hooks; the protocol
 (framing, handshake, cancellation, shutdown) runs in Rust, bound with
 [mlua].
 
@@ -54,9 +54,7 @@ The site config runs it like any plugin: `command = ["lua", "shout.lua"]`.
   `plugin:parse(extensions, f)`, `plugin:render(formats, f)`. `params` is the
   request as the protocol schema shapes it. Shorthand results: `parse` may
   return the document alone; `render` a string (taken as `output`, with
-  `extension` set to the format). The older `plugin:read(f)`,
-  `plugin:transform(nodes, f)` and `plugin:render_all(f)` (a list of files)
-  still work but are deprecated: declare hooks instead.
+  `extension` set to the format).
 - `ctx.project` (`root`, `source_dir`, `files`), `ctx.site` (`title`,
   `base_url`), `ctx.settings` (each config
   file mapped to its text; a missing one is `nil`), `ctx.config` (`dir`,
@@ -65,8 +63,9 @@ The site config runs it like any plugin: `command = ["lua", "shout.lua"]`.
 - `plugin:capabilities()`, `plugin:serve()` (until the host is done),
   and for tests `lsdocs_plugin.call(plugin, method, params, options)`,
   which runs one handler in-process as the host would and returns
-  `result, events` (`options`: `project`, `site`, `settings`, `config`). Render
-  output comes back as a string.
+  `result, events` (`options`: `project`, `site`, `settings`, `config`,
+  `exports`). Render output, and that of each file a project hook writes,
+  comes back as a string.
 
 ## Values
 

@@ -37,8 +37,7 @@ in TypeScript); one that writes a node kind, `ANY` or nothing declared
 returns the document; a project hook returns `{ exports, documents, files }`.
 `ctx.export(handle)` reads an export the hook declares in `reads`;
 `plugin.defines({ nodes, directives, roles })` declares definitions. Bad
-names throw `TypeError`. The older `read`, `transform` and `renderAll`
-definitions still work but are deprecated.
+names throw `TypeError`.
 
 Handlers may be `async`. Types for params, results and document nodes are in
 `index.d.ts`. `@lsdocs/plugin/testing` runs handlers in-process for unit

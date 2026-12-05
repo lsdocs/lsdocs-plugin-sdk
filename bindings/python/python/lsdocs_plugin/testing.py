@@ -30,9 +30,8 @@ def call(
     config: dict[str, str] | None = None,
     exports: dict[str, Any] | None = None,
 ) -> Result:
-    """Calls ``method`` (``"parse"``, ``"parse/transform/each"``,
-    ``"render/transform/each"``, ``"render"``, ``"render/transform/all"``,
-    ``"hook/document"``, ``"hook/project"`` or ``"initialize"``) with ``params``. ``settings`` are given to the
+    """Calls ``method`` (``"parse"``, ``"render"``, ``"hook/document"``,
+    ``"hook/project"`` or ``"initialize"``) with ``params``. ``settings`` are given to the
     handler as ``ctx.settings``; without them, the plugin's
     ``config_files`` are read from ``config["dir"]`` (``config`` is
     ``ctx.config``: ``dir`` and ``name``). ``project`` and ``site`` are
@@ -48,27 +47,9 @@ def parse(plugin: Plugin, source: str, text: str, **kwargs: Any) -> Result:
     return call(plugin, "parse", {"source": source, "text": text}, **kwargs)
 
 
-def read(plugin: Plugin, document: dict[str, Any], **kwargs: Any) -> Result:
-    """Runs ``parse/transform/each`` on ``document``."""
-    return call(plugin, "parse/transform/each", {"document": document}, **kwargs)
-
-
-def apply(plugin: Plugin, document: dict[str, Any], collected: Any = None, **kwargs: Any) -> Result:
-    """Runs the transformer on ``document`` with ``collected`` data."""
-    return call(plugin, "render/transform/each", {"document": document, "collected": collected}, **kwargs)
-
-
 def render(plugin: Plugin, document: dict[str, Any], format: str = "html", **kwargs: Any) -> Result:
     """Renders ``document`` to ``format``. ``output`` is returned as bytes."""
     return call(plugin, "render", {"document": document, "format": format}, **kwargs)
-
-
-def render_all(
-    plugin: Plugin, pages: list[dict[str, Any]], format: str = "html", **kwargs: Any
-) -> Result:
-    """Runs ``render/transform/all`` for ``pages`` (dicts with ``source``, ``path``
-    and optional ``metadata`` and ``data``). Each file's ``output`` is returned as bytes."""
-    return call(plugin, "render/transform/all", {"format": format, "pages": pages}, **kwargs)
 
 
 def hook_document(plugin: Plugin, hook: str, document: dict[str, Any], **kwargs: Any) -> Result:
@@ -81,5 +62,6 @@ def hook_document(plugin: Plugin, hook: str, document: dict[str, Any], **kwargs:
 def hook_project(plugin: Plugin, hook: str, **kwargs: Any) -> Result:
     """Runs the project hook ``hook``. Give the exports it reads as
     ``exports={name: value}``. The result is the protocol's: ``exports``,
-    ``documents``, ``files``, ``diagnostics`` and ``dependencies``."""
+    ``documents``, ``files``, ``diagnostics`` and ``dependencies``. Each
+    file's ``output`` is returned as bytes."""
     return call(plugin, "hook/project", {"hook": hook}, **kwargs)

@@ -36,10 +36,6 @@
 //! }
 //! ```
 //!
-//! The transform API of earlier protocol versions ([`Transformer`],
-//! [`OutputFiles`], [`Renderer::render_all`], [`Plugin::syntax`]) is in
-//! [`legacy`], deprecated; it runs as hooks.
-//!
 //! The capabilities sent to the host follow from what the plugin
 //! implements. [`main`] speaks the protocol over stdio, or over the pipe in
 //! `LSDOCS_PIPE` when the host sets it, and returns when the host says
@@ -57,16 +53,12 @@ use std::sync::{Arc, OnceLock};
 pub mod config;
 pub mod fragment;
 pub mod hooks;
-pub mod legacy;
 pub mod links;
 pub use hooks::{
     DocumentOutput, ExportHandle, Handler, Hook, Inspect, InspectDocument, Kind, PerDocument,
     Project, ProjectOutput, Rewrite, RewriteDocument, RunProject, Whole,
 };
 use hooks::{Exports, HookFn, Registered};
-use legacy::{DynOutputFiles, DynTransformer};
-#[allow(deprecated)]
-pub use legacy::{OutputFiles, Transformer};
 pub use lsdocs_protocol as protocol;
 pub use lsdocs_protocol::doctree;
 use lsdocs_protocol::doctree::Value;
@@ -75,8 +67,7 @@ use lsdocs_protocol::{
     HookDocumentParams, HookDocumentResult, HookProjectParams, HookProjectResult, HostParseParams,
     InitializeParams, InitializeResult, LogLevel, LogParams, PROTOCOL_VERSION, ParseCapability,
     ParseParams, ParseResult, ProgramInfo, ProgressParams, ProjectInfo, RenderCapability,
-    RenderParams, RenderResult, RenderTransformAllParams, RenderTransformAllResult, SiteInfo,
-    Syntax, notification, request,
+    RenderParams, RenderResult, SiteInfo, Syntax, notification, request,
 };
 /// Tracing target for wire logs; enable it at TRACE level to log every
 /// protocol message.
@@ -150,30 +141,12 @@ pub trait Renderer: Send + Sync + 'static {
     /// Output formats produced, e.g. `["html"]`.
     fn formats(&self) -> Vec<String>;
 
-    /// Whether to produce output files from every rendered page. If true,
-    /// [`Renderer::render_all`] is called once after every document is
-    /// rendered, as the hook `files` (see [`legacy`]).
-    #[deprecated(note = "declare hooks instead; see the hooks module")]
-    const RENDERS_ALL: bool = false;
-
     /// Renders one document.
     fn render(
         &self,
         params: RenderParams,
         ctx: &Context,
     ) -> impl Future<Output = PluginResult<RenderResult>> + Send;
-
-    /// Produces output files no single document makes, such as a sitemap,
-    /// from the list of rendered pages. Only called if
-    /// [`Renderer::RENDERS_ALL`] is true.
-    #[deprecated(note = "declare hooks instead; see the hooks module")]
-    fn render_all(
-        &self,
-        _params: RenderTransformAllParams,
-        _ctx: &Context,
-    ) -> impl Future<Output = PluginResult<RenderTransformAllResult>> + Send {
-        async { Ok(RenderTransformAllResult::default()) }
-    }
 }
 
 // Object-safe versions of the traits, so a Plugin can hold any of them.
@@ -202,26 +175,16 @@ impl<T: Parser> DynParser for T {
 
 trait DynRenderer: Send + Sync {
     fn formats(&self) -> Vec<String>;
-    fn renders_all(&self) -> bool;
     fn render<'a>(
         &'a self,
         params: RenderParams,
         ctx: &'a Context,
     ) -> BoxFuture<'a, PluginResult<RenderResult>>;
-    fn render_all<'a>(
-        &'a self,
-        params: RenderTransformAllParams,
-        ctx: &'a Context,
-    ) -> BoxFuture<'a, PluginResult<RenderTransformAllResult>>;
 }
 
-#[allow(deprecated)]
 impl<T: Renderer> DynRenderer for T {
     fn formats(&self) -> Vec<String> {
         Renderer::formats(self)
-    }
-    fn renders_all(&self) -> bool {
-        T::RENDERS_ALL
     }
     fn render<'a>(
         &'a self,
@@ -230,31 +193,21 @@ impl<T: Renderer> DynRenderer for T {
     ) -> BoxFuture<'a, PluginResult<RenderResult>> {
         Box::pin(Renderer::render(self, params, ctx))
     }
-    fn render_all<'a>(
-        &'a self,
-        params: RenderTransformAllParams,
-        ctx: &'a Context,
-    ) -> BoxFuture<'a, PluginResult<RenderTransformAllResult>> {
-        Box::pin(Renderer::render_all(self, params, ctx))
-    }
 }
 
 // ---------------------------------------------------------------------------
 // Plugin
 // ---------------------------------------------------------------------------
 
-/// A plugin: a name, a version, and any of a parser, a transformer and a
-/// renderer.
+/// A plugin: a name, a version, and any of a parser, a renderer,
+/// definitions and hooks.
 pub struct Plugin {
     name: String,
     version: String,
     parser: Option<Box<dyn DynParser>>,
-    transformer: Option<Box<dyn DynTransformer>>,
     renderer: Option<Box<dyn DynRenderer>>,
-    output_files: Option<Box<dyn DynOutputFiles>>,
     max_concurrency: Option<u32>,
     cache_key: Option<CacheKey>,
-    syntax: Option<SyntaxFn>,
     defines: Option<DefinesFn>,
     hooks: Vec<Registered>,
     settings: Option<SettingsFn>,
@@ -262,9 +215,6 @@ pub struct Plugin {
 
 /// Computes a plugin's cache key from its session's setup.
 type CacheKey = Box<dyn Fn(&Setup) -> Option<String> + Send + Sync>;
-
-/// Computes the syntax a plugin declares from its session's setup.
-type SyntaxFn = Box<dyn Fn(&Setup) -> Syntax + Send + Sync>;
 
 /// Computes what a plugin defines from its session's setup.
 type DefinesFn = Box<dyn Fn(&Setup) -> Defines + Send + Sync>;
@@ -313,12 +263,9 @@ impl Plugin {
             name: name.into(),
             version: version.into(),
             parser: None,
-            transformer: None,
             renderer: None,
-            output_files: None,
             max_concurrency: None,
             cache_key: None,
-            syntax: None,
             defines: None,
             hooks: Vec::new(),
             settings: None,
@@ -369,7 +316,6 @@ impl Plugin {
     /// Adds a renderer.
     pub fn renderer(mut self, renderer: impl Renderer) -> Self {
         self.renderer = Some(Box::new(renderer));
-        self.sync_files_hook();
         self
     }
 
@@ -480,17 +426,10 @@ impl Plugin {
 
     /// What the plugin defines in the session `setup` starts.
     fn defines_for(&self, setup: &Setup) -> Defines {
-        let mut defines = self
-            .defines
+        self.defines
             .as_ref()
             .map(|defines| defines(setup))
-            .unwrap_or_default();
-        if let Some(syntax) = &self.syntax {
-            let legacy = legacy::syntax_defines(syntax(setup));
-            defines.directives.extend(legacy.directives);
-            defines.roles.extend(legacy.roles);
-        }
-        defines
+            .unwrap_or_default()
     }
 
     /// The hook `id` and its declaration in the session of `ctx`.
@@ -516,7 +455,6 @@ impl Plugin {
         let ctx = ctx.for_hook(&decl);
         match run {
             HookFn::Document(run) => run.run(params.document, &decl, &ctx).await,
-            HookFn::Legacy(part) => self.legacy_document(*part, params.document, &ctx).await,
             HookFn::Project(_) => Err(PluginError::new(format!(
                 "the hook `{}` is a project hook",
                 params.hook
@@ -535,7 +473,6 @@ impl Plugin {
         let ctx = ctx.for_hook(&decl);
         match run {
             HookFn::Project(run) => run.run(&decl, &ctx).await,
-            HookFn::Legacy(part) => self.legacy_project(*part, &ctx).await,
             HookFn::Document(_) => Err(PluginError::new(format!(
                 "the hook `{}` is a document hook",
                 params.hook
@@ -944,8 +881,6 @@ pub mod testing {
         Context::new(Arc::new(sink), setup)
     }
 
-    pub use crate::legacy::{run_transform, run_transform_in};
-
     /// Adds what `defines` declares to `syntax`, as the host resolves
     /// definitions: an override replaces the definition of the same name,
     /// otherwise the first one stays.
@@ -999,17 +934,6 @@ pub mod testing {
         ctx: &Context,
         documents: Vec<Document>,
     ) -> PluginResult<Vec<(Document, Vec<Diagnostic>)>> {
-        run_hooks_with(plugin, ctx, documents, true).await
-    }
-
-    /// [`run_hooks_in`]; with `filter` false, document hooks run on every
-    /// document whatever node kinds it contains.
-    pub(crate) async fn run_hooks_with(
-        plugin: &Plugin,
-        ctx: &Context,
-        documents: Vec<Document>,
-        filter: bool,
-    ) -> PluginResult<Vec<(Document, Vec<Diagnostic>)>> {
         use lsdocs_protocol::{Data, Scope, Stage};
         let mut run: Vec<(Document, Vec<Diagnostic>)> =
             documents.into_iter().map(|d| (d, Vec::new())).collect();
@@ -1032,8 +956,7 @@ pub mod testing {
                             .collect();
                     let kinds = decl.node_filter();
                     for (document, diagnostics) in &mut run {
-                        if filter
-                            && !kinds.is_empty()
+                        if !kinds.is_empty()
                             && !document.descendants().any(|n| kinds.contains(&&*n.kind()))
                         {
                             continue;
@@ -1210,62 +1133,12 @@ fn router(plugin: Arc<Plugin>) -> Router {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, deprecated)]
+    #![allow(clippy::unwrap_used)]
     use super::*;
-    use lsdocs_protocol::{
-        ParseTransformAllResult, ParseTransformEachParams, ParseTransformEachResult,
-        RenderTransformEachParams, RenderTransformEachResult,
-    };
-
-    struct Inventory;
-
-    impl OutputFiles for Inventory {
-        async fn files(
-            &self,
-            params: RenderTransformAllParams,
-            _ctx: &Context,
-        ) -> PluginResult<RenderTransformAllResult> {
-            Ok(RenderTransformAllResult {
-                files: vec![lsdocs_protocol::OutputFile {
-                    path: "objects.inv".into(),
-                    output: params.pages.len().to_string().into_bytes(),
-                }],
-                ..RenderTransformAllResult::default()
-            })
-        }
-    }
-
-    #[test]
-    fn output_files_alone_do_not_render() {
-        let plugin = Plugin::new("x", "0").output_files(Inventory);
-        let caps = plugin.capabilities();
-        assert_eq!(caps.render, None);
-        let ids: Vec<&str> = caps.hooks.iter().map(|h| h.id.as_str()).collect();
-        assert_eq!(ids, ["files"]);
-        // A renderer that does not render all adds no second `files` hook.
-        let caps = plugin.renderer(Sitemap).capabilities();
-        assert_eq!(caps.hooks.len(), 1);
-    }
-
-    #[tokio::test]
-    async fn output_files_answer_render_all() {
-        let plugin = Plugin::new("x", "0").output_files(Inventory);
-        let setup = testing::setup(&plugin, InitializeParams::default());
-        let ctx = testing::context(&setup);
-        let result = plugin
-            .render_all(
-                RenderTransformAllParams {
-                    format: "html".into(),
-                    pages: vec![Default::default(), Default::default()],
-                },
-                &ctx,
-            )
-            .await
-            .unwrap();
-        assert_eq!(result.files.len(), 1);
-        assert_eq!(result.files[0].path, "objects.inv");
-        assert_eq!(result.files[0].output, b"2");
-    }
+    use lsdocs_protocol::doctree::{Document, text};
+    use lsdocs_protocol::{Data, HookDecl, Scope, Stage};
+    use lsdocs_rpc::Error;
+    use std::sync::Mutex;
 
     #[test]
     fn relative_paths() {
@@ -1275,49 +1148,31 @@ mod tests {
         assert_eq!(relative_path("guide/x/a.md", "ref/b.md"), "../../ref/b.md");
         assert_eq!(relative_path("a.md", "a.md"), "a.md");
     }
-    use lsdocs_protocol::doctree::{Document, text};
-    use lsdocs_rpc::Error;
-    use std::sync::Mutex;
 
+    /// Upper-cases the document's top-level text, logging the site title.
     struct Upper;
 
-    impl Transformer for Upper {
-        const READS: bool = true;
-
-        fn nodes(&self) -> Vec<String> {
-            vec!["text".into()]
-        }
-
-        async fn read(
+    impl RewriteDocument for Upper {
+        async fn run(
             &self,
-            params: ParseTransformEachParams,
-            _ctx: &Context,
-        ) -> PluginResult<ParseTransformEachResult> {
-            Ok(ParseTransformEachResult {
-                data: serde_json::json!(params.document.children.len()),
-                diagnostics: vec![],
-                dependencies: vec![],
-            })
-        }
-
-        async fn apply(
-            &self,
-            params: RenderTransformEachParams,
+            doc: &mut Document,
+            _out: &mut DocumentOutput<Rewrite>,
             ctx: &Context,
-        ) -> PluginResult<RenderTransformEachResult> {
+        ) -> PluginResult<()> {
             ctx.info(format!("site is {:?}", ctx.site().title)).await;
-            let mut document = params.document;
-            for node in &mut document.children {
+            for node in &mut doc.children {
                 if let doctree::Node::Text(t) = node {
                     t.value = t.value.to_uppercase();
                 }
             }
-            Ok(RenderTransformEachResult {
-                document,
-                diagnostics: vec![],
-                dependencies: vec![],
-            })
+            Ok(())
         }
+    }
+
+    fn upper_hook() -> Hook<Rewrite> {
+        Hook::document("upper", Stage::Decorate)
+            .reads_nodes([Kind::Text])
+            .writes_nodes([Kind::Text])
     }
 
     struct Failing;
@@ -1336,7 +1191,7 @@ mod tests {
 
     fn plugin() -> Plugin {
         Plugin::new("upper", "1.0.0")
-            .transformer(Upper)
+            .hook(upper_hook(), Upper)
             .parser(Failing)
     }
 
@@ -1365,32 +1220,9 @@ mod tests {
         doc
     }
 
-    struct Headings;
+    struct Html;
 
-    impl Transformer for Headings {
-        const READS: bool = true;
-
-        fn nodes(&self) -> Vec<String> {
-            vec!["heading".into()]
-        }
-
-        async fn apply(
-            &self,
-            params: RenderTransformEachParams,
-            _ctx: &Context,
-        ) -> PluginResult<RenderTransformEachResult> {
-            Ok(RenderTransformEachResult {
-                document: params.document,
-                ..Default::default()
-            })
-        }
-    }
-
-    struct Sitemap;
-
-    impl Renderer for Sitemap {
-        const RENDERS_ALL: bool = true;
-
+    impl Renderer for Html {
         fn formats(&self) -> Vec<String> {
             vec!["html".into()]
         }
@@ -1402,367 +1234,34 @@ mod tests {
         ) -> PluginResult<RenderResult> {
             Ok(RenderResult::default())
         }
-
-        async fn render_all(
-            &self,
-            params: RenderTransformAllParams,
-            _ctx: &Context,
-        ) -> PluginResult<RenderTransformAllResult> {
-            let sources: Vec<&str> = params.pages.iter().map(|p| p.source.as_str()).collect();
-            Ok(RenderTransformAllResult {
-                files: vec![lsdocs_protocol::OutputFile {
-                    path: format!("sitemap.{}", params.format),
-                    output: sources.join(",").into_bytes(),
-                }],
-                ..RenderTransformAllResult::default()
-            })
-        }
-    }
-
-    fn named(name: &str) -> Setup {
-        let mut setup = init_params();
-        setup.params.config.name = name.into();
-        setup
     }
 
     #[test]
     fn capabilities_follow_the_parts() {
-        use lsdocs_protocol::{Data, Empty, HookDecl, Scope, Stage};
         let caps = plugin().capabilities();
         assert_eq!(caps.parse.unwrap().extensions, ["txt"]);
         assert!(caps.render.is_none());
+        assert_eq!(
+            caps.hooks,
+            vec![HookDecl {
+                id: "upper".into(),
+                scope: Scope::Document,
+                stage: Stage::Decorate,
+                reads: Some(vec![Data::Node("text".into())]),
+                writes: Some(vec![Data::Node("text".into())]),
+                before: vec![],
+                after: vec![],
+            }]
+        );
         assert_eq!(
             Plugin::new("empty", "0").capabilities(),
             Capabilities::default()
         );
 
-        let any = || Data::Any(Empty {});
-        let heading = || Data::Node("heading".into());
-        let collected = || Data::Export("toc.collected".into());
-        let legacy = |id: &str, scope, reads| HookDecl {
-            id: id.into(),
-            scope,
-            stage: Stage::Resolve,
-            reads: Some(reads),
-            writes: Some(vec![any()]),
-            before: vec![],
-            after: vec![],
-        };
-        let plugin = Plugin::new("toc", "1.0.0")
-            .transformer(Headings)
-            .renderer(Sitemap);
-        let caps = plugin.capabilities_for(&named("toc"));
-        assert_eq!(
-            caps.hooks,
-            vec![
-                legacy("read", Scope::Document, vec![any(), heading()]),
-                legacy("conclude", Scope::Project, vec![any(), collected()]),
-                legacy(
-                    "apply",
-                    Scope::Document,
-                    vec![any(), heading(), collected()]
-                ),
-                HookDecl {
-                    id: "files".into(),
-                    scope: Scope::Project,
-                    stage: Stage::Assemble,
-                    reads: Some(vec![Data::Export("pages".into())]),
-                    writes: Some(vec![]),
-                    before: vec![],
-                    after: vec![],
-                },
-            ]
-        );
+        // A renderer adds the render capability and no hook.
+        let caps = Plugin::new("site", "1.0.0").renderer(Html).capabilities();
         assert_eq!(caps.render.unwrap().formats, ["html"]);
-
-        // Without the collect pass, only `apply`, reading no export.
-        let caps = Plugin::new("x", "0")
-            .transformer(Shouty)
-            .capabilities_for(&named("toc"));
-        assert_eq!(
-            caps.hooks,
-            vec![legacy(
-                "apply",
-                Scope::Document,
-                vec![any(), Data::Node("text".into())]
-            )]
-        );
-    }
-
-    struct Shouty;
-
-    impl Transformer for Shouty {
-        fn nodes(&self) -> Vec<String> {
-            vec!["text".into()]
-        }
-
-        async fn apply(
-            &self,
-            params: RenderTransformEachParams,
-            ctx: &Context,
-        ) -> PluginResult<RenderTransformEachResult> {
-            Transformer::apply(&Upper, params, ctx).await
-        }
-    }
-
-    #[test]
-    fn legacy_exports_are_named_by_config_name() {
-        use lsdocs_protocol::Data;
-        let plugin = Plugin::new("toc", "1.0.0").transformer(Headings);
-        for name in ["toc-a", "toc-b"] {
-            let hooks = plugin.capabilities_for(&named(name)).hooks;
-            let export = Data::Export(format!("{name}.collected"));
-            assert!(
-                hooks[1].reads.as_ref().unwrap().contains(&export),
-                "{hooks:?}"
-            );
-            assert!(
-                hooks[2].reads.as_ref().unwrap().contains(&export),
-                "{hooks:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn legacy_export_names_are_valid_for_any_config_name() {
-        use lsdocs_protocol::Data;
-        let plugin = Plugin::new("toc", "1.0.0").transformer(Headings);
-        let setup = named("My Plugin/x");
-        assert!(plugin.setup(&setup.params).is_ok());
-        let hooks = plugin.capabilities_for(&setup).hooks;
-        let export = Data::Export("My_Plugin_x.collected".into());
-        assert!(
-            hooks[1].reads.as_ref().unwrap().contains(&export),
-            "{hooks:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn legacy_apply_gets_an_empty_map_when_nothing_was_collected() {
-        struct Echo;
-        impl Transformer for Echo {
-            const READS: bool = true;
-            async fn apply(
-                &self,
-                params: RenderTransformEachParams,
-                _ctx: &Context,
-            ) -> PluginResult<RenderTransformEachResult> {
-                let mut document = params.document;
-                document
-                    .metadata
-                    .insert("collected".into(), params.collected);
-                Ok(RenderTransformEachResult {
-                    document,
-                    ..Default::default()
-                })
-            }
-        }
-        let plugin = Plugin::new("echo", "1.0.0").transformer(Echo);
-        let ctx = testing::context(&named("echo"));
-        let result = plugin
-            .hook_document(
-                lsdocs_protocol::HookDocumentParams {
-                    hook: "apply".into(),
-                    document: doc(),
-                },
-                &ctx,
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            result.document.unwrap().metadata["collected"],
-            serde_json::json!({})
-        );
-    }
-
-    #[tokio::test]
-    async fn legacy_files_without_a_renderer_take_the_pages_extension() {
-        struct Format;
-        impl OutputFiles for Format {
-            async fn files(
-                &self,
-                params: RenderTransformAllParams,
-                _ctx: &Context,
-            ) -> PluginResult<RenderTransformAllResult> {
-                Ok(RenderTransformAllResult {
-                    files: vec![lsdocs_protocol::OutputFile {
-                        path: "format.txt".into(),
-                        output: params.format.into_bytes(),
-                    }],
-                    ..Default::default()
-                })
-            }
-        }
-        let plugin = Plugin::new("x", "0").output_files(Format);
-        let run = |pages: Vec<lsdocs_protocol::RenderedPage>| {
-            let plugin = &plugin;
-            async move {
-                let ctx = testing::context(&init_params());
-                plugin
-                    .export(
-                        lsdocs_protocol::ExportParams {
-                            name: "pages".into(),
-                            value: serde_json::to_value(&pages).unwrap(),
-                        },
-                        &ctx,
-                    )
-                    .await
-                    .unwrap();
-                let result = plugin
-                    .hook_project(
-                        lsdocs_protocol::HookProjectParams {
-                            hook: "files".into(),
-                        },
-                        &ctx,
-                    )
-                    .await
-                    .unwrap();
-                String::from_utf8(result.files[0].output.clone()).unwrap()
-            }
-        };
-        let page = lsdocs_protocol::RenderedPage {
-            source: "index.md".into(),
-            path: "index.xml".into(),
-            ..Default::default()
-        };
-        assert_eq!(run(vec![page]).await, "xml");
-        assert_eq!(run(vec![]).await, "html");
-    }
-
-    #[test]
-    fn legacy_syntax_becomes_definitions() {
-        use lsdocs_protocol::DirectiveSyntax;
-        let plugin = Plugin::new("note", "1.0.0").syntax(|_| Syntax {
-            directives: vec![DirectiveSyntax {
-                name: "note".into(),
-                ..DirectiveSyntax::default()
-            }],
-            roles: vec![],
-        });
-        let defines = plugin.capabilities_for(&init_params()).defines;
-        assert_eq!(defines.directives[0].syntax.name, "note");
-        assert!(!defines.directives[0].is_override);
-    }
-
-    #[tokio::test]
-    async fn run_transform_runs_the_legacy_passes() {
-        struct Counted;
-        impl Transformer for Counted {
-            const READS: bool = true;
-            async fn read(
-                &self,
-                params: ParseTransformEachParams,
-                ctx: &Context,
-            ) -> PluginResult<ParseTransformEachResult> {
-                Transformer::read(&Upper, params, ctx).await
-            }
-            async fn conclude(
-                &self,
-                collected: &Value,
-                _ctx: &Context,
-            ) -> PluginResult<ParseTransformAllResult> {
-                assert_eq!(*collected, serde_json::json!({"a.txt": 1, "b.txt": 0}));
-                Ok(ParseTransformAllResult {
-                    documents: vec![Document::new("gen.txt")],
-                    ..Default::default()
-                })
-            }
-            async fn apply(
-                &self,
-                params: RenderTransformEachParams,
-                _ctx: &Context,
-            ) -> PluginResult<RenderTransformEachResult> {
-                let mut document = params.document;
-                document
-                    .metadata
-                    .insert("collected".into(), params.collected);
-                Ok(RenderTransformEachResult {
-                    document,
-                    diagnostics: vec![Diagnostic {
-                        message: "applied".into(),
-                        ..Diagnostic::default()
-                    }],
-                    ..Default::default()
-                })
-            }
-        }
-        let plugin = Plugin::new("count", "1.0.0").transformer(Counted);
-        let setup = named("count");
-        let out = testing::run_transform(&plugin, &setup, vec![doc(), Document::new("b.txt")])
-            .await
-            .unwrap();
-        let sources: Vec<&str> = out.iter().map(|(d, _)| d.source.as_str()).collect();
-        assert_eq!(sources, ["a.txt", "b.txt", "gen.txt"]);
-        for (document, diagnostics) in &out {
-            assert_eq!(
-                document.metadata["collected"],
-                serde_json::json!({"a.txt": 1, "b.txt": 0})
-            );
-            assert_eq!(diagnostics.len(), 1);
-        }
-
-        // Without the collect pass `apply` gets null, and documents
-        // without the transformer's node kinds are still passed.
-        let out = testing::run_transform(
-            &Plugin::new("x", "0").transformer(Shouty),
-            &setup,
-            vec![doc(), Document::new("empty.txt")],
-        )
-        .await
-        .unwrap();
-        assert_eq!(out[0].0.children, [text("HELLO")]);
-        assert_eq!(out.len(), 2);
-    }
-
-    #[tokio::test]
-    async fn legacy_files_hook_reads_the_pages() {
-        let plugin = Plugin::new("site", "1.0.0")
-            .renderer(Sitemap)
-            .output_files(Inventory);
-        let ctx = testing::context(&init_params());
-        let pages = vec![
-            lsdocs_protocol::RenderedPage {
-                source: "a.md".into(),
-                path: "a.html".into(),
-                ..Default::default()
-            },
-            lsdocs_protocol::RenderedPage {
-                source: "b.md".into(),
-                path: "b.html".into(),
-                ..Default::default()
-            },
-        ];
-        plugin
-            .export(
-                lsdocs_protocol::ExportParams {
-                    name: "pages".into(),
-                    value: serde_json::to_value(&pages).unwrap(),
-                },
-                &ctx,
-            )
-            .await
-            .unwrap();
-        let result = plugin
-            .hook_project(
-                lsdocs_protocol::HookProjectParams {
-                    hook: "files".into(),
-                },
-                &ctx,
-            )
-            .await
-            .unwrap();
-        let files: Vec<(&str, &[u8])> = result
-            .files
-            .iter()
-            .map(|f| (f.path.as_str(), f.output.as_slice()))
-            .collect();
-        assert_eq!(
-            files,
-            [
-                ("sitemap.html", &b"a.md,b.md"[..]),
-                ("objects.inv", &b"2"[..])
-            ]
-        );
+        assert!(caps.hooks.is_empty());
     }
 
     #[derive(Default)]
@@ -1781,16 +1280,16 @@ mod tests {
         let ctx = Context::new(recorder.clone(), &init_params());
         let plugin = plugin();
         let result = plugin
-            .apply(
-                RenderTransformEachParams {
+            .hook_document(
+                HookDocumentParams {
+                    hook: "upper".into(),
                     document: doc(),
-                    collected: Value::Null,
                 },
                 &ctx,
             )
             .await
             .unwrap();
-        assert_eq!(result.document.children, [text("HELLO")]);
+        assert_eq!(result.document.unwrap().children, [text("HELLO")]);
         assert_eq!(
             recorder.0.lock().unwrap().as_slice(),
             [Event::Log(LogParams {
@@ -1839,30 +1338,15 @@ mod tests {
         assert_eq!(init.capabilities, plugin().capabilities());
         host.notify::<notification::Initialized>(&()).await.unwrap();
 
-        // The transformer runs as hooks: `read` exports what it collects,
-        // and `apply` gets it back once delivered.
-        let read = host
-            .request::<request::HookDocument>(&lsdocs_protocol::HookDocumentParams {
-                hook: "read".into(),
+        // Hooks run by id.
+        let upper = host
+            .request::<request::HookDocument>(&HookDocumentParams {
+                hook: "upper".into(),
                 document: doc(),
             })
             .await
             .unwrap();
-        assert_eq!(read.exports[".collected"], serde_json::json!(1));
-        host.request::<request::Export>(&lsdocs_protocol::ExportParams {
-            name: ".collected".into(),
-            value: serde_json::json!({"a.txt": 1}),
-        })
-        .await
-        .unwrap();
-        let applied = host
-            .request::<request::HookDocument>(&lsdocs_protocol::HookDocumentParams {
-                hook: "apply".into(),
-                document: doc(),
-            })
-            .await
-            .unwrap();
-        assert_eq!(applied.document.unwrap().children, [text("HELLO")]);
+        assert_eq!(upper.document.unwrap().children, [text("HELLO")]);
         assert_eq!(logs.recv().await.unwrap(), "site is Some(\"Docs\")");
 
         // A plugin error becomes an internal error with its message.
