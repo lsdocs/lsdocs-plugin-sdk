@@ -517,6 +517,12 @@ impl Hook<Inspect> {
     pub fn writes_export<T>(self, export: &PerDocument<T>) -> Self {
         self.write(Data::Export(export.name.into()))
     }
+
+    /// Writes these metadata keys of the document. (A project hook has no
+    /// document, so it cannot write metadata.)
+    pub fn writes_metadata(self, keys: &[&str]) -> Self {
+        self.write_metadata(keys)
+    }
 }
 
 impl Hook<Rewrite> {
@@ -544,6 +550,12 @@ impl Hook<Rewrite> {
     /// Writes one value per document to `export`.
     pub fn writes_export<T>(self, export: &PerDocument<T>) -> Self {
         self.write(Data::Export(export.name.into()))
+    }
+
+    /// Writes these metadata keys of the document. (A project hook has no
+    /// document, so it cannot write metadata.)
+    pub fn writes_metadata(self, keys: &[&str]) -> Self {
+        self.write_metadata(keys)
     }
 }
 
@@ -654,8 +666,7 @@ impl<S> Hook<S> {
         self.read(Data::Documents(Empty {}))
     }
 
-    /// Writes these metadata keys.
-    pub fn writes_metadata(mut self, keys: &[&str]) -> Self {
+    fn write_metadata(mut self, keys: &[&str]) -> Self {
         for key in keys {
             self = self.write(Data::Metadata((*key).into()));
         }
