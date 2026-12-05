@@ -563,6 +563,14 @@ impl Hook<Project> {
     pub fn writes_documents(self) -> Self {
         self.write(Data::Documents(Empty {}))
     }
+
+    /// Writes no build data (an `assemble` hook that only writes output
+    /// files, say). Without it, or another `writes_*` call, a project hook
+    /// writes anything.
+    pub fn writes_nothing(mut self) -> Self {
+        self.decl.writes.get_or_insert_with(Vec::new);
+        self
+    }
 }
 
 impl<S> Hook<S> {
@@ -1181,6 +1189,22 @@ mod tests {
             let json = serde_json::to_value(&hook).unwrap();
             assert_eq!(json["reads"], serde_json::json!([{"documents": {}}]));
         }
+    }
+
+    #[test]
+    fn writes_nothing_wire_json() {
+        let hook = Hook::project("p", Stage::Assemble).writes_nothing().decl();
+        check_decl(&hook).unwrap();
+        let json = serde_json::to_value(&hook).unwrap();
+        assert_eq!(json["writes"], serde_json::json!([]));
+        let hook = Hook::project("p", Stage::Assemble)
+            .writes_nothing()
+            .writes_documents()
+            .decl();
+        let json = serde_json::to_value(&hook).unwrap();
+        assert_eq!(json["writes"], serde_json::json!([{"documents": {}}]));
+        let json = serde_json::to_value(Hook::project("p", Stage::Assemble).decl()).unwrap();
+        assert!(json.get("writes").is_none());
     }
 
     /// The `type` const of each variant of `Node`'s schema, minus `custom`
