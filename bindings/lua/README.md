@@ -109,8 +109,6 @@ library is needed to build it.
 
 - No async handlers: handlers are plain functions, one at a time.
 - Context events reach the host when the handler returns.
-- No syntax declarations or generated documents (as for Python and
-  Node.js).
 - `luarocks install lsdocs-plugin` installs the prebuilt module attached to the
   GitHub release (`lsdocs-plugin-lua/v<version>`) for Lua 5.4 or LuaJIT on Linux
   (glibc) and macOS (x86_64 and aarch64) and Windows (x86_64, a Lua whose
