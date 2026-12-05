@@ -30,9 +30,7 @@
  * reads an export the hook declares in `reads`, as delivered.
  *
  * Shorthand results: `parse` may return just the document, `render` a string
- * or bytes (taken as `output`). The older `read`, `transform` and `renderAll`
- * definitions still work but are deprecated: declare hooks instead. The
- * protocol itself is handled in Rust.
+ * or bytes (taken as `output`). The protocol itself is handled in Rust.
  */
 
 const native = require('./native.js')
@@ -195,23 +193,15 @@ class Plugin {
       if (!Array.isArray(extensions)) throw new TypeError('parse.extensions is required')
       this.native.setParse(extensions, wrap(handler))
     }
-    if (definition.read) {
-      const [handler] = split(definition.read, 'read')
-      this.native.setRead(wrap(handler))
-    }
-    if (definition.transform) {
-      const [handler, { nodes = [] }] = split(definition.transform, 'transform')
-      this.native.setApply(nodes, wrap(handler))
+    for (const removed of ['read', 'transform', 'renderAll']) {
+      if (definition[removed] !== undefined) {
+        throw new TypeError(`${removed} was removed: declare a hook with plugin.hook`)
+      }
     }
     if (definition.render) {
       const [handler, { formats }] = split(definition.render, 'render')
       if (!Array.isArray(formats)) throw new TypeError('render.formats is required')
       this.native.setRender(formats, wrap(handler))
-    }
-    if (definition.renderAll) {
-      if (!definition.render) throw new TypeError('renderAll needs render')
-      const [handler] = split(definition.renderAll, 'renderAll')
-      this.native.setRenderAll(wrap(handler))
     }
   }
 

@@ -128,22 +128,6 @@ export interface ParseResult {
   document: Document
   diagnostics?: Diagnostic[]
 }
-export interface ReadParams {
-  document: Document
-}
-export interface ReadResult {
-  data: unknown
-  diagnostics?: Diagnostic[]
-}
-export interface ApplyParams {
-  document: Document
-  /** Collected data from every document, keyed by source; null without `parse/transform/each`. */
-  collected: Record<string, unknown> | null
-}
-export interface ApplyResult {
-  document: Document
-  diagnostics?: Diagnostic[]
-}
 export interface RenderParams {
   document: Document
   format: string
@@ -152,10 +136,10 @@ export interface RenderResult {
   output: string | Uint8Array
   extension?: string
   diagnostics?: Diagnostic[]
-  /** Data about the page, handed back in `renderAll`'s `pages` (cached with the page). */
+  /** Data about the page, handed back in the `pages` export (cached with the page). */
   data?: unknown
 }
-/** A page written by the render phase. */
+/** A page written by the render phase, as in the `pages` export. */
 export interface RenderedPage {
   source: string
   /** Output path, relative to the output directory. */
@@ -164,18 +148,10 @@ export interface RenderedPage {
   /** The `data` its render returned, if any. */
   data?: unknown
 }
-export interface RenderAllParams {
-  format: string
-  pages: RenderedPage[]
-}
 /** A file no single page makes, to write, e.g. a sitemap. */
 export interface OutputFile {
   path: string
   output: string | Uint8Array
-}
-export interface RenderAllResult {
-  files?: OutputFile[]
-  diagnostics?: Diagnostic[]
 }
 
 type MaybePromise<T> = T | Promise<T>
@@ -194,27 +170,10 @@ export interface PluginDefinition {
    */
   configFiles?: string[]
   parse?: { extensions: string[]; handler: Handler<ParseParams, ParseResult | Document> }
-  /** @deprecated Declare a hook with `Plugin.hook` instead. */
-  read?:
-    | Handler<ReadParams, ReadResult | unknown>
-    | { handler: Handler<ReadParams, ReadResult | unknown> }
-  /** @deprecated Declare a hook with `Plugin.hook` instead. */
-  transform?:
-    | Handler<ApplyParams, ApplyResult | Document>
-    | { nodes?: string[]; handler: Handler<ApplyParams, ApplyResult | Document> }
   render?: {
     formats: string[]
     handler: Handler<RenderParams, RenderResult | string | Uint8Array>
   }
-  /**
-   * Called once after every page is rendered; returns files no single page makes (or
-   * just the list of them). Needs `render`.
-   *
-   * @deprecated Declare a project hook in the `assemble` stage with `Plugin.hook` instead.
-   */
-  renderAll?:
-    | Handler<RenderAllParams, RenderAllResult | OutputFile[]>
-    | { handler: Handler<RenderAllParams, RenderAllResult | OutputFile[]> }
 }
 
 /** A piece of data a hook reads or writes, as declared to the host. */
@@ -238,10 +197,7 @@ export interface HookDeclaration {
 
 export interface Capabilities {
   parse?: { extensions: string[] }
-  /** @deprecated Legacy transformers are reported as `hooks`. */
-  transform?: { nodes?: string[]; each: boolean }
-  /** `all` is deprecated: a legacy `renderAll` is reported as a hook. */
-  render?: { formats: string[]; all?: boolean }
+  render?: { formats: string[] }
   hooks?: HookDeclaration[]
   defines?: Defines
   max_concurrency?: number

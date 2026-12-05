@@ -1,14 +1,14 @@
 # lsdocs-plugin-sdk
 
 Part of [lsdocs](https://github.com/lsdocs), a documentation processor
-built on an LSP-style protocol, whose parsers, transformers and renderers
-are plugins.
+built on an LSP-style protocol, whose parsers, hooks and renderers are
+plugins.
 
 The SDKs for writing lsdocs plugins:
 
 | Path | What |
 |---|---|
-| `crates/plugin-sdk` | `lsdocs-plugin-sdk`: the Rust SDK (`Parser`, `Renderer`, hooks with typed exports, `Plugin`, `Context`, `serve()`, settings from `.config/`, testing helpers; the deprecated transform API in `legacy`). |
+| `crates/plugin-sdk` | `lsdocs-plugin-sdk`: the Rust SDK (`Parser`, `Renderer`, hooks with typed exports, `Plugin`, `Context`, `serve()`, settings from `.config/`, testing helpers). |
 | `crates/rpc` | `lsdocs-rpc`: msgpack-rpc envelope, framing, `Peer` / `Router` / `Connection`, transports (stdio, named pipe / unix socket), stdout protection. |
 | `crates/plugin-sdk-bindings` | `lsdocs-plugin-sdk-bindings`: value-based handlers turned into an SDK `Plugin`, shared by the bindings. |
 | `bindings/python` | `lsdocs-plugin` for Python (pyo3 extension + package `lsdocs_plugin`). |
@@ -20,18 +20,11 @@ adapt idioms.
 
 ## Known limitations
 
-- The Python, Node.js and Lua SDKs cannot declare syntax extensions
-  (directives and roles); `Plugin::syntax` is Rust only.
-- The Python, Node.js and Lua SDKs cannot generate documents.
 - Node.js and Lua: context events (logs, progress, diagnostics) reach the host
   when the handler finishes, not as they happen.
 - Python and Node.js types (`TypedDict`s in `_native.pyi`, `index.d.ts`)
   are written by hand, not generated from the protocol's schemas.
 - Free-threaded Python builds have never been tried.
-- Rust `legacy`: the `files` hook (from `Renderer::render_all` or
-  `OutputFiles`) passes the renderer's first format as `format` (without
-  a renderer, the first page's extension, else `html`), since the
-  `pages` export does not carry one.
 - `testing::run_hooks` skips `assemble` hooks (there are no rendered
   pages) and drops project hooks' diagnostics.
 - Lua: handlers are plain functions, one at a time (no async handlers);
@@ -40,11 +33,6 @@ adapt idioms.
 
 ## TODO
 
-- [ ] Syntax declarations from Python, Node.js and Lua plugins.
-- [ ] Generated documents (`parse/transform/all`) from Python, Node.js and
-      Lua plugins (only the Rust SDK has `Transformer::conclude`).
-- [ ] Remove the Rust `legacy` module (and the bindings' transform API)
-      once no first-party plugin uses it.
 - [ ] Node.js and Lua: send context events as they happen.
 - [ ] Lua: async handlers (coroutines), so handlers can overlap.
 - [ ] `TypedDict`s (Python) and `.d.ts` types (Node.js) generated from

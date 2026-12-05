@@ -43,8 +43,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use lsdocs_plugin_sdk::protocol::{
     ConfigInfo, Data, Defines, Diagnostic, DiagnosticsParams, ExportParams, HookDecl,
     HookDocumentParams, HookProjectParams, InitializeParams, LogLevel, LogParams, PROTOCOL_VERSION,
-    ParseParams, ParseTransformEachParams, ProgressParams, ProjectInfo, RenderParams,
-    RenderTransformAllParams, RenderTransformEachParams, SiteInfo,
+    ParseParams, ProgressParams, ProjectInfo, RenderParams, SiteInfo,
 };
 use lsdocs_plugin_sdk::{BoxFuture, Context, Event, EventSink, Kind};
 use lsdocs_plugin_sdk_bindings::{DynamicPlugin, Handler, Value as Json};
@@ -252,10 +251,6 @@ struct LuaPlugin {
     inner: DynamicPlugin,
 }
 
-fn strings(list: Option<Vec<String>>) -> Vec<String> {
-    list.unwrap_or_default()
-}
-
 impl UserData for LuaPlugin {
     fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
         fields.add_field_method_get("name", |_, this| Ok(this.inner.name.clone()));
@@ -270,17 +265,6 @@ impl UserData for LuaPlugin {
                 Ok(())
             },
         );
-        methods.add_method_mut("read", |lua, this, func: Function| {
-            this.inner.read = Some(lua_handler(lua, func)?);
-            Ok(())
-        });
-        methods.add_method_mut(
-            "transform",
-            |lua, this, (nodes, func): (Option<Vec<String>>, Function)| {
-                this.inner.apply = Some((strings(nodes), lua_handler(lua, func)?));
-                Ok(())
-            },
-        );
         methods.add_method_mut(
             "render",
             |lua, this, (formats, func): (Vec<String>, Function)| {
@@ -288,10 +272,6 @@ impl UserData for LuaPlugin {
                 Ok(())
             },
         );
-        methods.add_method_mut("render_all", |lua, this, func: Function| {
-            this.inner.render_all = Some(lua_handler(lua, func)?);
-            Ok(())
-        });
         // `plugin:hook({ id =, scope =, stage =, reads =, writes =, before =,
         // after = }, f)`: declares a hook.
         methods.add_method_mut("hook", |lua, this, (decl, func): (Table, Function)| {
@@ -571,24 +551,9 @@ fn call(
                         .parse(decode::<ParseParams>(method, params)?, &ctx)
                         .await,
                 ),
-                "parse/transform/each" => to_result(
-                    sdk_plugin
-                        .read(decode::<ParseTransformEachParams>(method, params)?, &ctx)
-                        .await,
-                ),
-                "render/transform/each" => to_result(
-                    sdk_plugin
-                        .apply(decode::<RenderTransformEachParams>(method, params)?, &ctx)
-                        .await,
-                ),
                 "render" => to_result(
                     sdk_plugin
                         .render(decode::<RenderParams>(method, params)?, &ctx)
-                        .await,
-                ),
-                "render/transform/all" => to_result(
-                    sdk_plugin
-                        .render_all(decode::<RenderTransformAllParams>(method, params)?, &ctx)
                         .await,
                 ),
                 other => Err(format!("unknown method {other:?}")),
@@ -602,7 +567,8 @@ fn call(
         if method == "render" {
             output_as_string(lua, &result, t)?;
         }
-        if method == "render/transform/all"
+        // And each file a project hook writes.
+        if method == "hook/project"
             && let (Some(Json::Array(files)), Ok(Some(lua_files))) =
                 (result.get("files"), t.get::<Option<Table>>("files"))
         {

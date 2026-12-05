@@ -18,14 +18,8 @@ export declare class NativePlugin {
   constructor(name: string, version: string, maxConcurrency?: number | undefined | null, configFiles?: Array<string> | undefined | null)
   /** Sets the parser for files with these extensions. */
   setParse(extensions: Array<string>, handler: (arg: string) => Promise<string>): void
-  /** Sets the `parse/transform/each` handler. */
-  setRead(handler: (arg: string) => Promise<string>): void
-  /** Sets the transformer for documents containing these node kinds. */
-  setApply(nodes: Array<string>, handler: (arg: string) => Promise<string>): void
   /** Sets the renderer for these output formats. */
   setRender(formats: Array<string>, handler: (arg: string) => Promise<string>): void
-  /** Sets the `render/transform/all` handler, which returns site-wide files. */
-  setRenderAll(handler: (arg: string) => Promise<string>): void
   /**
    * Declares a hook: `decl` is a `HookDecl` as JSON. Fails (as an
    * `InvalidArg` error) on a declaration the SDK rejects.

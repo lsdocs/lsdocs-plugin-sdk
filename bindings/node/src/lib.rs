@@ -20,8 +20,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use lsdocs_plugin_sdk::protocol::{
     Data, Defines, Diagnostic, ExportParams, HookDecl, HookDocumentParams, HookProjectParams,
-    InitializeParams, LogLevel, PROTOCOL_VERSION as VERSION, ParseParams, ParseTransformEachParams,
-    ProjectInfo, RenderParams, RenderTransformAllParams, RenderTransformEachParams, SiteInfo,
+    InitializeParams, LogLevel, PROTOCOL_VERSION as VERSION, ParseParams, ProjectInfo,
+    RenderParams, SiteInfo,
 };
 use lsdocs_plugin_sdk::{BoxFuture, Context, Event, EventSink, Kind, PluginError};
 use lsdocs_plugin_sdk_bindings::{DynamicPlugin, Handler, Value};
@@ -191,24 +191,6 @@ impl NativePlugin {
         Ok(())
     }
 
-    /// Sets the `parse/transform/each` handler.
-    #[napi]
-    pub fn set_read(&mut self, handler: Function<'_, String, Promise<String>>) -> Result<()> {
-        self.inner.read = Some(build(handler)?);
-        Ok(())
-    }
-
-    /// Sets the transformer for documents containing these node kinds.
-    #[napi]
-    pub fn set_apply(
-        &mut self,
-        nodes: Vec<String>,
-        handler: Function<'_, String, Promise<String>>,
-    ) -> Result<()> {
-        self.inner.apply = Some((nodes, build(handler)?));
-        Ok(())
-    }
-
     /// Sets the renderer for these output formats.
     #[napi]
     pub fn set_render(
@@ -217,13 +199,6 @@ impl NativePlugin {
         handler: Function<'_, String, Promise<String>>,
     ) -> Result<()> {
         self.inner.render = Some((formats, build(handler)?));
-        Ok(())
-    }
-
-    /// Sets the `render/transform/all` handler, which returns site-wide files.
-    #[napi]
-    pub fn set_render_all(&mut self, handler: Function<'_, String, Promise<String>>) -> Result<()> {
-        self.inner.render_all = Some(build(handler)?);
         Ok(())
     }
 
@@ -416,28 +391,10 @@ pub fn call<'env>(
                 Ok(p) => to_json(plugin.parse(p, &ctx).await),
                 Err(e) => Err(e),
             },
-            "parse/transform/each" => {
-                match decode::<ParseTransformEachParams>("parse/transform/each", params) {
-                    Ok(p) => to_json(plugin.read(p, &ctx).await),
-                    Err(e) => Err(e),
-                }
-            }
-            "render/transform/each" => {
-                match decode::<RenderTransformEachParams>("render/transform/each", params) {
-                    Ok(p) => to_json(plugin.apply(p, &ctx).await),
-                    Err(e) => Err(e),
-                }
-            }
             "render" => match decode::<RenderParams>("render", params) {
                 Ok(p) => to_json(plugin.render(p, &ctx).await),
                 Err(e) => Err(e),
             },
-            "render/transform/all" => {
-                match decode::<RenderTransformAllParams>("render/transform/all", params) {
-                    Ok(p) => to_json(plugin.render_all(p, &ctx).await),
-                    Err(e) => Err(e),
-                }
-            }
             other => Err(format!("unknown method {other:?}")),
         }
         .map_err(to_napi)?;

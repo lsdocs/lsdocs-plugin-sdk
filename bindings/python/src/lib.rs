@@ -17,8 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use lsdocs_plugin_sdk::protocol::{
     Data, Defines, Diagnostic, ExportParams, HookDecl, HookDocumentParams, HookProjectParams,
-    InitializeParams, LogLevel, PROTOCOL_VERSION, ParseParams, ParseTransformEachParams,
-    ProjectInfo, RenderParams, RenderTransformAllParams, RenderTransformEachParams, SiteInfo,
+    InitializeParams, LogLevel, PROTOCOL_VERSION, ParseParams, ProjectInfo, RenderParams, SiteInfo,
 };
 use lsdocs_plugin_sdk::{BoxFuture, Context, Event, EventSink, Kind};
 use lsdocs_plugin_sdk_bindings::{DynamicPlugin, Handler, Value};
@@ -157,20 +156,8 @@ impl NativePlugin {
         self.inner.parse = Some((extensions, py_handler(func)));
     }
 
-    fn set_read(&mut self, func: Py<PyAny>) {
-        self.inner.read = Some(py_handler(func));
-    }
-
-    fn set_apply(&mut self, nodes: Vec<String>, func: Py<PyAny>) {
-        self.inner.apply = Some((nodes, py_handler(func)));
-    }
-
     fn set_render(&mut self, formats: Vec<String>, func: Py<PyAny>) {
         self.inner.render = Some((formats, py_handler(func)));
-    }
-
-    fn set_render_all(&mut self, func: Py<PyAny>) {
-        self.inner.render_all = Some(py_handler(func));
     }
 
     /// Declares a hook: `decl` is a `HookDecl` as a dict.
@@ -482,33 +469,9 @@ fn call<'py>(
                         .parse(decode::<ParseParams>("parse", params)?, &ctx)
                         .await,
                 ),
-                "parse/transform/each" => to_json(
-                    plugin
-                        .read(
-                            decode::<ParseTransformEachParams>("parse/transform/each", params)?,
-                            &ctx,
-                        )
-                        .await,
-                ),
-                "render/transform/each" => to_json(
-                    plugin
-                        .apply(
-                            decode::<RenderTransformEachParams>("render/transform/each", params)?,
-                            &ctx,
-                        )
-                        .await,
-                ),
                 "render" => to_json(
                     plugin
                         .render(decode::<RenderParams>("render", params)?, &ctx)
-                        .await,
-                ),
-                "render/transform/all" => to_json(
-                    plugin
-                        .render_all(
-                            decode::<RenderTransformAllParams>("render/transform/all", params)?,
-                            &ctx,
-                        )
                         .await,
                 ),
                 other => Err(format!("unknown method {other:?}")),
@@ -533,7 +496,8 @@ fn call<'py>(
     {
         as_bytes(dict, &result)?;
     }
-    if method == "render/transform/all"
+    // And each file a project hook writes.
+    if method == "hook/project"
         && let Ok(dict) = result_py.cast::<PyDict>()
         && let Some(files) = dict.get_item("files")?
         && let Ok(files) = files.cast::<PyList>()

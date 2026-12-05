@@ -41,9 +41,7 @@ value). Definitions (node kinds, directives, roles) are declared with
 
 Shorthand results: ``parse`` handlers may return just the document;
 ``render`` may return a ``str`` or ``bytes`` (taken as ``output``, with
-``extension`` set to the format). The older ``read``, ``transform`` and
-``render_all`` (a list of files may be returned) still work but are
-deprecated: declare hooks instead.
+``extension`` set to the format).
 
 Handlers may be ``async def``: coroutines run on one event loop shared by
 all calls, so loop-bound objects (client sessions, locks) can be reused::
@@ -62,7 +60,6 @@ from __future__ import annotations
 
 import enum
 import sys
-import warnings
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, TypeVar
@@ -186,14 +183,6 @@ def _data_list(items: Iterable[Any] | None) -> list[dict[str, Any]] | None:
         ) from None
 
 
-def _deprecated(old: str) -> None:
-    warnings.warn(
-        f"Plugin.{old} is deprecated: declare a hook with Plugin.hook",
-        DeprecationWarning,
-        stacklevel=3,
-    )
-
-
 Handler = Callable[[dict[str, Any], Context], Any]
 """A handler: ``(params, ctx) -> result``, or an ``async def`` returning it."""
 
@@ -278,35 +267,6 @@ class Plugin:
 
         return register
 
-    def read(self, func: F | None = None) -> Any:
-        """Deprecated: declare a hook (:meth:`hook`) instead.
-
-        Registers the ``parse/transform/each`` handler, run on every
-        document (reading it, not changing it) before :meth:`transform`.
-        Usable as ``@plugin.read`` or ``@plugin.read()``."""
-        _deprecated("read")
-
-        def register(f: F) -> F:
-            self._native.set_read(_aio.adapt(f))
-            return f
-
-        return register(func) if func is not None else register
-
-    def transform(self, *, nodes: Iterable[str] = ()) -> Callable[[F], F]:
-        """Deprecated: declare a hook (:meth:`hook`) instead.
-
-        Registers the transformer (``render/transform/each``). ``nodes`` are the node kinds it looks
-        at (e.g. ``["heading", "custom:toc"]``); documents without any of them
-        are not sent. Empty means every document."""
-        _deprecated("transform")
-        kinds = list(nodes)
-
-        def register(func: F) -> F:
-            self._native.set_apply(kinds, _aio.adapt(func))
-            return func
-
-        return register
-
     def render(self, *, formats: Iterable[str]) -> Callable[[F], F]:
         """Registers the renderer for these output formats."""
         fmts = list(formats)
@@ -316,22 +276,6 @@ class Plugin:
             return func
 
         return register
-
-    def render_all(self, func: F) -> F:
-        """Deprecated: declare a project hook in the ``assemble`` stage
-        (:meth:`hook`) instead.
-
-        Registers the ``render/transform/all`` handler, called once after
-        every page is rendered with the list of rendered pages
-        (``{"format", "pages": [{"source", "path", "metadata", "data"}]}``,
-        ``data`` being what the page's render returned as ``data``, if
-        anything). It
-        returns files no single page makes: ``{"files": [{"path", "output"}]}`` or just
-        the list, each ``output`` a ``str`` or ``bytes``. Only used with a
-        renderer (:meth:`render`)."""
-        _deprecated("render_all")
-        self._native.set_render_all(_aio.adapt(func))
-        return func
 
     @property
     def capabilities(self) -> dict[str, Any]:
