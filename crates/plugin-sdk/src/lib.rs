@@ -946,9 +946,10 @@ pub mod testing {
 
     pub use crate::legacy::{run_transform, run_transform_in};
 
-    /// Adds what `defines` declares to `syntax`, as the host resolves
-    /// definitions: an override replaces the definition of the same name,
-    /// otherwise the first one stays.
+    /// Adds what `defines` declares to `syntax`: an override replaces the
+    /// definition of the same name, otherwise the first one stays. (The
+    /// host refuses to start on two definitions of one name when neither
+    /// is an override; here the first wins instead.)
     fn add_definitions(syntax: &mut Syntax, defines: Defines) {
         for d in defines.directives {
             match syntax
@@ -970,8 +971,8 @@ pub mod testing {
         }
     }
 
-    /// Runs `plugin`'s hooks alone over `documents`, in the order they
-    /// were declared, as the host would run one plugin: a document hook
+    /// Runs `plugin`'s hooks alone over `documents`, one hook at a time in
+    /// stage order, then in the order they were declared: a document hook
     /// on each document containing a node kind it reads (or on every
     /// document if it reads none), a project hook once, and every export
     /// they write delivered back to the plugin when its writer is done.
@@ -979,6 +980,16 @@ pub mod testing {
     /// [`Stage::Assemble`](lsdocs_protocol::Stage::Assemble) are skipped
     /// (they read the rendered pages). The session's setup is the one for
     /// default `initialize` params; see [`run_hooks_in`] for another.
+    ///
+    /// This is simpler than the host's build graph, so a test passing here
+    /// does not prove the declarations right:
+    ///
+    /// - within a stage, `before` / `after` and data flow are not
+    ///   consulted (declare hooks in the order they must run);
+    /// - generated documents go through every later document hook, not
+    ///   only the hooks their generator precedes;
+    /// - an export a project hook does not return is not delivered (the
+    ///   host delivers `null`).
     pub async fn run_hooks(
         plugin: &Plugin,
         documents: Vec<Document>,
@@ -1013,7 +1024,11 @@ pub mod testing {
         use lsdocs_protocol::{Data, Scope, Stage};
         let mut run: Vec<(Document, Vec<Diagnostic>)> =
             documents.into_iter().map(|d| (d, Vec::new())).collect();
-        for decl in plugin.hook_decls(ctx.config()) {
+        // Stage first, as the host orders related hooks; the sort is
+        // stable, so declaration order decides within a stage.
+        let mut decls = plugin.hook_decls(ctx.config());
+        decls.sort_by_key(|d| d.stage);
+        for decl in decls {
             if decl.stage == Stage::Assemble {
                 continue;
             }
@@ -2259,6 +2274,46 @@ mod tests {
                     json!(r#"{"a.md":1,"b.md":2}"#)
                 );
             }
+        }
+
+        #[tokio::test]
+        async fn run_hooks_follows_stage_order() {
+            struct Append(&'static str);
+            impl InspectDocument for Append {
+                async fn run(
+                    &self,
+                    doc: &Document,
+                    out: &mut DocumentOutput,
+                    _ctx: &Context,
+                ) -> PluginResult<()> {
+                    let mut trace = doc
+                        .metadata
+                        .get("trace")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    trace.push_str(self.0);
+                    out.set_metadata("trace", trace)
+                }
+            }
+            // Declared out of stage order.
+            let plugin = Plugin::new("order", "0")
+                .hook(
+                    Hook::document("late", Stage::Decorate).writes_metadata(&["trace"]),
+                    Append("d"),
+                )
+                .hook(
+                    Hook::document("early", Stage::Structure).writes_metadata(&["trace"]),
+                    Append("s"),
+                )
+                .hook(
+                    Hook::document("middle", Stage::Resolve).writes_metadata(&["trace"]),
+                    Append("r"),
+                );
+            let out = testing::run_hooks(&plugin, vec![Document::new("a.md")])
+                .await
+                .unwrap();
+            assert_eq!(out[0].metadata["trace"], json!("srd"));
         }
 
         #[tokio::test]
