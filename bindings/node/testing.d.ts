@@ -7,6 +7,8 @@ export interface CallOptions {
   settings?: unknown
   /** `ctx.config`. */
   config?: { dir: string; name: string }
+  /** For hooks: the values the host delivers before the hook runs, by export name. */
+  exports?: Record<string, unknown>
 }
 
 export interface Event {
@@ -21,7 +23,7 @@ export interface Reply<R = any> {
 
 export declare function call(
   plugin: Plugin,
-  method: 'initialize' | 'parse' | 'parse/transform/each' | 'render/transform/each' | 'render' | 'render/transform/all',
+  method: 'initialize' | 'parse' | 'parse/transform/each' | 'render/transform/each' | 'render' | 'render/transform/all' | 'hook/document' | 'hook/project',
   params?: unknown,
   options?: CallOptions,
 ): Promise<Reply>
@@ -45,3 +47,7 @@ export declare function renderAll(
   format?: string,
   options?: CallOptions,
 ): Promise<Reply<{ files?: Array<{ path: string; output: Buffer }> }>>
+/** Runs the document hook `hook` on `document`; the result is the protocol's (`document`, `metadata`, `exports`, ...). */
+export declare function hookDocument(plugin: Plugin, hook: string, document: Document, options?: CallOptions): Promise<Reply>
+/** Runs the project hook `hook`; give the exports it reads as `options.exports`. */
+export declare function hookProject(plugin: Plugin, hook: string, options?: CallOptions): Promise<Reply>

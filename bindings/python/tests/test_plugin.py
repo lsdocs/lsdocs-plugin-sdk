@@ -6,7 +6,24 @@ import time
 
 import pytest
 
-from lsdocs_plugin import PROTOCOL_VERSION, Plugin, testing
+from lsdocs_plugin import (
+    ANY,
+    DOCUMENTS,
+    PROTOCOL_VERSION,
+    Custom,
+    Export,
+    Metadata,
+    Node,
+    Plugin,
+    Scope,
+    Stage,
+    testing,
+)
+
+
+# The legacy decorators are exercised here on purpose; test_legacy_decorators_warn
+# checks that they warn.
+pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 
 
 def text(value):
@@ -49,12 +66,19 @@ def doc(*lines):
 
 def test_capabilities_follow_the_handlers():
     caps = make_plugin().capabilities
+    hooks = caps.pop("hooks")
     assert caps == {
         "parse": {"extensions": ["txt"]},
-        "transform": {"nodes": ["text"], "each": True},
         "render": {"formats": ["txt", "bin"]},
         "max_concurrency": 1,
     }
+    # The legacy parts are declared as hooks.
+    assert [(h["id"], h["scope"], h["stage"]) for h in hooks] == [
+        ("read", "document", "resolve"),
+        ("conclude", "project", "resolve"),
+        ("apply", "document", "resolve"),
+    ]
+    assert {"node": "text"} in hooks[2]["reads"]
     assert Plugin("empty").capabilities == {"max_concurrency": 1}
 
 
@@ -93,7 +117,7 @@ def test_render_strings_and_bytes():
 
 def test_render_all_returns_extra_files():
     plugin = make_plugin()
-    assert "site" not in plugin.capabilities["render"]
+    assert all(h["id"] != "files" for h in plugin.capabilities["hooks"])
 
     @plugin.render_all
     async def site_files(params, ctx):
@@ -104,7 +128,7 @@ def test_render_all_returns_extra_files():
             {"path": "raw.bin", "output": b"\x00\xff"},
         ]
 
-    assert plugin.capabilities["render"]["all"] is True
+    assert plugin.capabilities["hooks"][-1]["id"] == "files"
     pages = [{"source": "a.txt", "path": "a.txt"}, {"source": "b.txt", "path": "b.txt"}]
     result, _ = testing.render_all(plugin, pages, "txt")
     assert result == {
@@ -298,3 +322,202 @@ def test_config_files_are_read_at_initialize(tmp_path):
     assert result["config_files"] == ["acme/t/settings.toml", "acme/t/x.ini"]
     _, events = testing.apply(plugin, doc(), config=config)
     assert events[0]["message"] == repr({"acme/t/settings.toml": "depth = 4\n", "acme/t/x.ini": None})
+
+
+# -- hooks --------------------------------------------------------------------
+
+
+def test_hook_declaration_is_sent():
+    plugin = Plugin("p", "0.1.0")
+
+    @plugin.hook(
+        "toc",
+        scope=Scope.DOCUMENT,
+        stage=Stage.DECORATE,
+        reads=[Node.SECTION, Node.HEADING],
+        writes=[Metadata("toc")],
+    )
+    def toc(params, ctx):
+        return {"metadata": {"toc": []}}
+
+    assert plugin.capabilities["hooks"] == [
+        {
+            "id": "toc",
+            "scope": "document",
+            "stage": "decorate",
+            "reads": [{"node": "section"}, {"node": "heading"}],
+            "writes": [{"metadata": "toc"}],
+        }
+    ]
+
+
+def test_every_kind_of_data_and_ordering_is_declared():
+    plugin = Plugin("p")
+
+    @plugin.hook(
+        "all",
+        scope=Scope.PROJECT,
+        stage=Stage.ASSEMBLE,
+        reads=[Custom("mermaid"), Export("pages"), ANY],
+        writes=[DOCUMENTS],
+        before=["q/*"],
+        after=["q/x"],
+    )
+    def run(params, ctx):
+        return None
+
+    @plugin.hook("open", scope=Scope.DOCUMENT, stage=Stage.STRUCTURE)
+    def open_(params, ctx):
+        return None
+
+    all_, open_decl = plugin.capabilities["hooks"]
+    assert all_ == {
+        "id": "all",
+        "scope": "project",
+        "stage": "assemble",
+        "reads": [{"node": "custom:mermaid"}, {"export": "pages"}, {"any": {}}],
+        "writes": [{"documents": {}}],
+        "before": ["q/*"],
+        "after": ["q/x"],
+    }
+    # Left out: reads and writes mean anything.
+    assert open_decl == {"id": "open", "scope": "document", "stage": "structure"}
+
+
+def test_node_kinds_come_from_the_sdk():
+    assert Node.SECTION.value == "section"
+    assert Node.LIST_ITEM.value == "list_item"
+    assert Node.OBJECT_TARGET.value == "object_target"
+
+
+def test_bad_names_are_value_errors():
+    for bad in (lambda: Metadata(""), lambda: Export("a b"), lambda: Custom("")):
+        with pytest.raises(ValueError):
+            bad()
+
+
+def test_reads_must_be_data():
+    plugin = Plugin("p")
+    with pytest.raises(TypeError):
+        plugin.hook("x", scope=Scope.DOCUMENT, stage=Stage.DECORATE, reads=["heading"])
+
+
+def test_inspect_hook_returns_metadata_and_exports():
+    plugin = Plugin("p")
+
+    @plugin.hook(
+        "toc",
+        scope=Scope.DOCUMENT,
+        stage=Stage.DECORATE,
+        writes=[Metadata("toc"), Metadata("old"), Export("headings")],
+    )
+    def toc(params, ctx):
+        assert params["hook"] == "toc"
+        n = len(params["document"]["children"])
+        return {
+            "metadata": {"toc": [n], "old": None},
+            "exports": {"headings": n},
+            "dependencies": ["x.txt"],
+        }
+
+    # No node kind written, so it is an inspect hook.
+    result, _ = testing.hook_document(plugin, "toc", doc("a", "b"))
+    assert result["metadata"] == {"toc": [2], "old": None}
+    assert result["exports"] == {"headings": 2}
+    assert result["dependencies"] == ["x.txt"]
+    assert "document" not in result
+
+
+def test_inspect_hook_cannot_return_a_document():
+    plugin = Plugin("p")
+
+    @plugin.hook("toc", scope=Scope.DOCUMENT, stage=Stage.DECORATE, writes=[Metadata("toc")])
+    def toc(params, ctx):
+        return params["document"]
+
+    with pytest.raises(RuntimeError, match="toc.*cannot return a document"):
+        testing.hook_document(plugin, "toc", doc("a"))
+
+
+def test_undeclared_writes_are_errors():
+    plugin = Plugin("p")
+
+    @plugin.hook("toc", scope=Scope.DOCUMENT, stage=Stage.DECORATE, writes=[Metadata("toc")])
+    def toc(params, ctx):
+        return {"metadata": {"other": 1}}
+
+    with pytest.raises(RuntimeError, match="other"):
+        testing.hook_document(plugin, "toc", doc("a"))
+
+
+def test_rewrite_hook_returns_the_document():
+    plugin = Plugin("p")
+
+    @plugin.hook("shout", scope=Scope.DOCUMENT, stage=Stage.DECORATE, writes=[Node.TEXT])
+    def shout(params, ctx):
+        document = params["document"]
+        for node in document["children"]:
+            node["value"] = node["value"].upper()
+        return document
+
+    result, _ = testing.hook_document(plugin, "shout", doc("a"))
+    assert result["document"]["children"] == [text("A")]
+
+
+def test_project_hook_reads_exports_through_the_context():
+    plugin = Plugin("p")
+
+    @plugin.hook(
+        "tree",
+        scope=Scope.PROJECT,
+        stage=Stage.RESOLVE,
+        reads=[Export("headings")],
+        writes=[Export("tree")],
+    )
+    def tree(params, ctx):
+        assert params == {"hook": "tree"}
+        headings = ctx.export(Export("headings"))
+        return {"exports": {"tree": sorted(headings)}}
+
+    result, _ = testing.hook_project(plugin, "tree", exports={"headings": {"b.txt": 1, "a.txt": 2}})
+    assert result["exports"] == {"tree": ["a.txt", "b.txt"]}
+
+
+def test_reading_an_undeclared_export_fails():
+    plugin = Plugin("p")
+
+    @plugin.hook("tree", scope=Scope.PROJECT, stage=Stage.RESOLVE, writes=[])
+    def tree(params, ctx):
+        ctx.export(Export("headings"))
+
+    with pytest.raises(RuntimeError, match="headings"):
+        testing.hook_project(plugin, "tree", exports={"headings": {}})
+
+
+def test_async_hooks_run():
+    plugin = Plugin("p")
+
+    @plugin.hook("toc", scope=Scope.DOCUMENT, stage=Stage.DECORATE, writes=[Metadata("n")])
+    async def toc(params, ctx):
+        await asyncio.sleep(0)
+        return {"metadata": {"n": 1}}
+
+    assert testing.hook_document(plugin, "toc", doc())[0]["metadata"] == {"n": 1}
+
+
+def test_defines_are_declared_per_session():
+    plugin = Plugin("p")
+    plugin.defines(nodes=["custom:note", {"name": "custom:x", "override": True}])
+    defines = testing.call(plugin, "initialize", {"protocol_version": PROTOCOL_VERSION})[0]["capabilities"][
+        "defines"
+    ]
+    assert defines == {"nodes": [{"name": "custom:note"}, {"name": "custom:x", "override": True}]}
+
+
+def test_legacy_decorators_warn():
+    with pytest.warns(DeprecationWarning):
+        Plugin("p", "0.1.0").transform(nodes=["heading"])(lambda p, c: p)
+    with pytest.warns(DeprecationWarning):
+        Plugin("p", "0.1.0").read(lambda p, c: 1)
+    with pytest.warns(DeprecationWarning):
+        Plugin("p", "0.1.0").render_all(lambda p, c: [])

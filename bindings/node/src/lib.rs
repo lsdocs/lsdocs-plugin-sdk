@@ -10,7 +10,8 @@
 //!
 //! Values cross between JS and Rust as JSON strings. `index.js` wraps each
 //! user handler as `(input: string) => Promise<string>`, where `input` is
-//! `{"params", "project", "site", "settings", "config"}` and the reply is
+//! `{"params", "project", "site", "settings", "config", "exports"}` (`exports`:
+//! the exports a hook declares it reads, by name, as delivered) and the reply is
 //! `{"result", "events"}` or `{"error", "events"}`. Events (log lines,
 //! progress, diagnostics) recorded during the call are sent to the host once
 //! the handler finishes.
@@ -18,11 +19,11 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use lsdocs_plugin_sdk::protocol::{
-    Diagnostic, InitializeParams, LogLevel, PROTOCOL_VERSION as VERSION, ParseParams,
-    ParseTransformEachParams, ProjectInfo, RenderParams, RenderTransformAllParams,
-    RenderTransformEachParams, SiteInfo,
+    Data, Defines, Diagnostic, ExportParams, HookDecl, HookDocumentParams, HookProjectParams,
+    InitializeParams, LogLevel, PROTOCOL_VERSION as VERSION, ParseParams, ParseTransformEachParams,
+    ProjectInfo, RenderParams, RenderTransformAllParams, RenderTransformEachParams, SiteInfo,
 };
-use lsdocs_plugin_sdk::{BoxFuture, Context, Event, EventSink, PluginError};
+use lsdocs_plugin_sdk::{BoxFuture, Context, Event, EventSink, Kind, PluginError};
 use lsdocs_plugin_sdk_bindings::{DynamicPlugin, Handler, Value};
 use napi::bindgen_prelude::{Function, Promise, PromiseRaw};
 use napi::threadsafe_function::ThreadsafeFunction;
@@ -67,15 +68,30 @@ enum JsEvent {
     },
 }
 
-fn js_handler(tsfn: JsHandler) -> Handler {
+/// `exports`: the names of the exports the handler may read (a hook's
+/// declared reads). Their values are sent along with each call.
+fn js_handler(tsfn: JsHandler, exports: Vec<String>) -> Handler {
     let tsfn = Arc::new(tsfn);
+    let exports = Arc::new(exports);
     Arc::new(
         move |params: Value,
               ctx: Context|
               -> BoxFuture<'static, std::result::Result<Value, String>> {
             let tsfn = tsfn.clone();
+            let exports = exports.clone();
             Box::pin(async move {
+                // What `ctx.export` finds: each declared export's value, or
+                // why it cannot be read (not delivered).
+                let mut values = serde_json::Map::new();
+                let mut unavailable = serde_json::Map::new();
+                for name in exports.iter() {
+                    match ctx.read_value(name) {
+                        Ok(value) => values.insert(name.clone(), (*value).clone()),
+                        Err(e) => unavailable.insert(name.clone(), Value::String(e.to_string())),
+                    };
+                }
                 let input = serde_json::json!({
+                    "exports": { "values": values, "unavailable": unavailable },
                     "params": params,
                     "project": ctx.project(),
                     "site": ctx.site(),
@@ -114,11 +130,22 @@ fn js_handler(tsfn: JsHandler) -> Handler {
 }
 
 fn build(handler: Function<'_, String, Promise<String>>) -> Result<Handler> {
+    build_reading(handler, Vec::new())
+}
+
+fn build_reading(
+    handler: Function<'_, String, Promise<String>>,
+    exports: Vec<String>,
+) -> Result<Handler> {
     let tsfn: JsHandler = handler
         .build_threadsafe_function::<String>()
         .weak::<true>()
         .build()?;
-    Ok(js_handler(tsfn))
+    Ok(js_handler(tsfn, exports))
+}
+
+fn invalid_arg(message: impl std::fmt::Display) -> Error {
+    Error::new(Status::InvalidArg, message.to_string())
 }
 
 fn to_napi(message: impl std::fmt::Display) -> Error {
@@ -200,11 +227,65 @@ impl NativePlugin {
         Ok(())
     }
 
+    /// Declares a hook: `decl` is a `HookDecl` as JSON. Fails (as an
+    /// `InvalidArg` error) on a declaration the SDK rejects.
+    #[napi]
+    pub fn add_hook(
+        &mut self,
+        decl: String,
+        handler: Function<'_, String, Promise<String>>,
+    ) -> Result<()> {
+        let decl: HookDecl =
+            serde_json::from_str(&decl).map_err(|e| invalid_arg(format!("invalid hook: {e}")))?;
+        lsdocs_plugin_sdk::hooks::check_decl(&decl).map_err(invalid_arg)?;
+        let exports = decl
+            .reads
+            .iter()
+            .flatten()
+            .filter_map(|d| match d {
+                Data::Export(name) => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        self.inner
+            .hooks
+            .push((decl, build_reading(handler, exports)?));
+        Ok(())
+    }
+
+    /// Sets what the plugin defines: `Defines` as JSON.
+    #[napi]
+    pub fn set_defines(&mut self, defines: String) -> Result<()> {
+        let defines: Defines = serde_json::from_str(&defines)
+            .map_err(|e| invalid_arg(format!("invalid definitions: {e}")))?;
+        self.inner.defines = Some(defines);
+        Ok(())
+    }
+
     /// The capabilities reported to the host, as JSON.
     #[napi]
     pub fn capabilities(&self) -> Result<String> {
         serde_json::to_string(&self.inner.clone().into_plugin().capabilities()).map_err(to_napi)
     }
+}
+
+/// Checks the name in a piece of data: `kind` is "node", "metadata" or
+/// "export"; fails (as an `InvalidArg` error) if `name` is malformed.
+#[napi]
+pub fn check_data(kind: String, name: String) -> Result<()> {
+    let data = match kind.as_str() {
+        "node" => Data::Node(name),
+        "metadata" => Data::Metadata(name),
+        "export" => Data::Export(name),
+        other => return Err(invalid_arg(format!("unknown kind {other:?}"))),
+    };
+    lsdocs_plugin_sdk::hooks::check_data(&data).map_err(invalid_arg)
+}
+
+/// The core node kinds, as the `type` strings of their nodes.
+#[napi]
+pub fn node_kinds() -> Vec<String> {
+    Kind::ALL.iter().map(|k| k.name().to_owned()).collect()
 }
 
 /// Serves `plugin` over stdio (or `LSDOCS_PIPE`). Resolves when the host is
@@ -269,6 +350,7 @@ pub fn call<'env>(
     settings: Option<String>,
     config: Option<String>,
     project: Option<String>,
+    exports: Option<String>,
 ) -> Result<PromiseRaw<'env, String>> {
     let parse = |what: &str, json: Option<String>| -> Result<Value> {
         match json {
@@ -279,6 +361,11 @@ pub fn call<'env>(
         }
     };
     let params = parse("params", Some(params))?;
+    // The values the host delivers before a hook runs, by export name.
+    let exports: serde_json::Map<String, Value> = match parse("exports", exports)? {
+        Value::Null => Default::default(),
+        v => serde_json::from_value(v).map_err(|e| to_napi(format!("invalid exports: {e}")))?,
+    };
     let site: SiteInfo = match parse("site", site)? {
         Value::Null => SiteInfo::default(),
         v => serde_json::from_value(v).map_err(|e| to_napi(format!("invalid site: {e}")))?,
@@ -308,7 +395,22 @@ pub fn call<'env>(
     env.spawn_future(async move {
         let recorder = Arc::new(Recorder::default());
         let ctx = Context::new(recorder.clone(), &setup);
+        // Deliver the exports first, as the host does before a hook.
+        for (name, value) in exports {
+            plugin
+                .export(ExportParams { name, value }, &ctx)
+                .await
+                .map_err(to_napi)?;
+        }
         let result = match method.as_str() {
+            "hook/document" => match decode::<HookDocumentParams>("hook/document", params) {
+                Ok(p) => to_json(plugin.hook_document(p, &ctx).await),
+                Err(e) => Err(e),
+            },
+            "hook/project" => match decode::<HookProjectParams>("hook/project", params) {
+                Ok(p) => to_json(plugin.hook_project(p, &ctx).await),
+                Err(e) => Err(e),
+            },
             "initialize" => to_json(Ok(plugin.initialize_result(&setup))),
             "parse" => match decode::<ParseParams>("parse", params) {
                 Ok(p) => to_json(plugin.parse(p, &ctx).await),

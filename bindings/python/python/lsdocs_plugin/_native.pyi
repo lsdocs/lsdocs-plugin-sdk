@@ -4,6 +4,8 @@ from collections.abc import Callable
 from typing import Any
 
 PROTOCOL_VERSION: str
+NODE_KINDS: list[str]
+"""The core node kinds: the ``type`` strings of their nodes."""
 
 class Context:
     """What a handler receives alongside its params."""
@@ -23,6 +25,12 @@ class Context:
     def config(self) -> dict[str, str]:
         """``dir`` (the site's ``.config/``) and ``name`` (the plugin's
         name in the site config)."""
+
+    def export(self, handle: Any) -> Any:
+        """The value of an export the running hook declares in its reads
+        (``handle`` is an ``Export``), as delivered: for a per-document
+        export, a dict from document source to value. Raises if the hook
+        does not declare it or it has not been delivered."""
 
     def log(self, level: str, message: str) -> None:
         """Logs at ``"error"``, ``"warn"``, ``"info"``, ``"debug"`` or ``"trace"``."""
@@ -48,7 +56,13 @@ class NativePlugin:
     def set_apply(self, nodes: list[str], func: Callable[..., Any]) -> None: ...
     def set_render(self, formats: list[str], func: Callable[..., Any]) -> None: ...
     def set_render_all(self, func: Callable[..., Any]) -> None: ...
+    def add_hook(self, decl: dict[str, Any], func: Callable[..., Any]) -> None: ...
+    def set_defines(self, defines: dict[str, Any]) -> None: ...
     def capabilities(self) -> dict[str, Any]: ...
+
+def check_data(kind: str, name: str) -> None:
+    """Raises ``ValueError`` if ``name`` is malformed for ``kind`` (``"node"``,
+    ``"metadata"`` or ``"export"``)."""
 
 def serve(plugin: NativePlugin) -> None: ...
 def call(
@@ -59,4 +73,5 @@ def call(
     settings: Any = None,
     config: dict[str, str] | None = None,
     project: dict[str, Any] | None = None,
+    exports: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]: ...
