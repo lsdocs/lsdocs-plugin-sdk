@@ -23,7 +23,8 @@ and a :class:`Context`, and returns the result::
 A hook declares what it reads and writes (:class:`Node` kinds,
 :class:`Metadata` keys, :class:`Export` names, :data:`DOCUMENTS`,
 :data:`ANY`; leaving ``reads`` or ``writes`` out means anything, so a hook
-that does not say what it writes is a rewrite hook). Its handler gets
+that does not say what it writes is a rewrite hook). A hook writes only
+the :class:`Export` names it lists: :data:`ANY` does not cover exports. Its handler gets
 ``{"hook", "document"}`` (a project hook only ``{"hook"}``) and returns:
 
 - a document hook that writes no node kind (nor :data:`ANY`): a map

@@ -41,7 +41,8 @@ The site config runs it like any plugin: `command = ["lua", "shout.lua"]`.
   `reads` and `writes` list `lsdocs.Node.SECTION` (one member per core node
   kind), `lsdocs.custom(kind)`, `lsdocs.metadata(key)`, `lsdocs.Export(name)`,
   `lsdocs.DOCUMENTS` and `lsdocs.ANY`; leaving one out means anything, so a
-  document hook without `writes` is a rewrite hook. Bad names raise a Lua
+  document hook without `writes` is a rewrite hook. A hook writes only the
+  exports it names (`lsdocs.ANY` does not cover exports). Bad names raise a Lua
   error. `f(params, ctx)` gets `{ hook, document }` (a project hook only
   `{ hook }`). A document hook that writes no node kind returns `{ metadata,
   exports }` (`lsdocs.null` removes a metadata key; returning a document is

@@ -1679,6 +1679,28 @@ mod tests {
             assert!(err.message().contains("nav-entries"), "{err}");
         }
 
+        #[tokio::test]
+        async fn writing_any_does_not_cover_exports() {
+            struct Loud;
+            impl RewriteDocument for Loud {
+                async fn run(
+                    &self,
+                    _doc: &mut Document,
+                    out: &mut DocumentOutput<Rewrite>,
+                    _ctx: &Context,
+                ) -> PluginResult<()> {
+                    out.export_value("nav-entries", "x".into())
+                }
+            }
+            let plugin =
+                Plugin::new("x", "0").hook(Hook::document("s", Stage::Decorate).writes_any(), Loud);
+            let err = plugin
+                .hook_document(run_doc("s"), &ctx_for(&plugin))
+                .await
+                .unwrap_err();
+            assert!(err.message().contains("nav-entries"), "{err}");
+        }
+
         const COUNTS: PerDocument<u32> = PerDocument::new("counts");
         const SUMMARY: Whole<String> = Whole::new("summary");
 

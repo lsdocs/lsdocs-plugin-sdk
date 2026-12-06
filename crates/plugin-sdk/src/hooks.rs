@@ -508,7 +508,8 @@ impl Hook<Inspect> {
         self.into_state::<Rewrite>().writes_custom(kinds)
     }
 
-    /// Writes anything: the handler rewrites the document.
+    /// Writes anything but exports: the handler rewrites the document. An
+    /// export is written only by naming it (`writes_export`).
     pub fn writes_any(self) -> Hook<Rewrite> {
         self.into_state::<Rewrite>().writes_any()
     }
@@ -542,7 +543,7 @@ impl Hook<Rewrite> {
         self
     }
 
-    /// Writes anything.
+    /// Writes anything but exports (name those with `writes_export`).
     pub fn writes_any(self) -> Self {
         self.write(Data::Any(Empty {}))
     }
@@ -729,6 +730,16 @@ fn allows(writes: &Option<Vec<Data>>, data: &Data) -> bool {
     }
 }
 
+/// Whether `writes` names the export `name`. Unlike other data, an export
+/// is only written by a hook that names it: writing `any` (or declaring
+/// no `writes`) does not cover exports.
+fn allows_export(writes: &Option<Vec<Data>>, name: &str) -> bool {
+    writes
+        .iter()
+        .flatten()
+        .any(|item| matches!(item, Data::Export(x) if x == name))
+}
+
 fn undeclared(what: &str) -> PluginError {
     PluginError::new(format!(
         "{what} is not declared in the hook's writes (see `Hook::writes_*`)"
@@ -780,7 +791,7 @@ impl<S> DocumentOutput<S> {
     /// Sets this document's value of `export`. Fails if the hook does not
     /// declare that it writes it.
     pub fn export<T: Serialize>(&mut self, export: &PerDocument<T>, value: T) -> PluginResult<()> {
-        if !allows(&self.writes, &Data::Export(export.name.into())) {
+        if !allows_export(&self.writes, export.name) {
             return Err(undeclared(&format!("the export `{}`", export.name)));
         }
         self.exports
@@ -791,7 +802,7 @@ impl<S> DocumentOutput<S> {
     /// [`DocumentOutput::export`] for an export known only by name, with
     /// an already encoded value (for value-based bindings).
     pub fn export_value(&mut self, name: &str, value: Value) -> PluginResult<()> {
-        if !allows(&self.writes, &Data::Export(name.into())) {
+        if !allows_export(&self.writes, name) {
             return Err(undeclared(&format!("the export `{name}`")));
         }
         self.exports.insert(name.into(), value);
@@ -876,7 +887,7 @@ impl ProjectOutput {
     /// Sets the whole value of `export`. Fails if the hook does not
     /// declare that it writes it.
     pub fn export<T: Serialize>(&mut self, export: &Whole<T>, value: T) -> PluginResult<()> {
-        if !allows(&self.writes, &Data::Export(export.name.into())) {
+        if !allows_export(&self.writes, export.name) {
             return Err(undeclared(&format!("the export `{}`", export.name)));
         }
         self.result
@@ -888,7 +899,7 @@ impl ProjectOutput {
     /// [`ProjectOutput::export`] for an export known only by name, with
     /// an already encoded value (for value-based bindings).
     pub fn export_value(&mut self, name: &str, value: Value) -> PluginResult<()> {
-        if !allows(&self.writes, &Data::Export(name.into())) {
+        if !allows_export(&self.writes, name) {
             return Err(undeclared(&format!("the export `{name}`")));
         }
         self.result.exports.insert(name.into(), value);

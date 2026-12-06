@@ -31,7 +31,8 @@ entry = "shout.js"
 
 A hook declares what it reads and writes (`Node` kinds, `custom(kind)`,
 `metadata(key)`, `new Export(name)`, `DOCUMENTS`, `ANY`); leaving `reads` or
-`writes` out means anything. A document hook that writes no node kind returns
+`writes` out means anything, except that a hook writes only the exports it
+names (`ANY` does not cover exports). A document hook that writes no node kind returns
 `{ metadata, exports }` (returning a document is an error, and a type error
 in TypeScript); one that writes a node kind, `ANY` or nothing declared
 returns the document; a project hook returns `{ exports, documents, files }`.
