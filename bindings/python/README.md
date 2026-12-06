@@ -3,11 +3,12 @@
 Write [lsdocs](../../../ROADMAP.md) plugins in Python.
 
 ```python
-from lsdocs_plugin import Plugin
+from lsdocs_plugin import Node, Plugin, Scope, Stage
 
 plugin = Plugin("shout", "0.1.0")
 
-@plugin.transform(nodes=["text"])
+@plugin.hook("shout", scope=Scope.DOCUMENT, stage=Stage.DECORATE,
+             reads=[Node.TEXT], writes=[Node.TEXT])
 def shout(params, ctx):
     doc = params["document"]
     for node in doc["children"]:

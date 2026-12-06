@@ -4,7 +4,12 @@
 //! local lsdocs = require("lsdocs_plugin")
 //! local plugin = lsdocs.plugin("shout", "0.1.0")
 //!
-//! plugin:transform({ "text" }, function(params, ctx)
+//! plugin:hook({
+//!   id = "shout",
+//!   scope = lsdocs.Scope.DOCUMENT,
+//!   stage = lsdocs.Stage.DECORATE,
+//!   writes = { lsdocs.Node.TEXT },
+//! }, function(params, ctx)
 //!   local doc = params.document
 //!   for _, node in ipairs(doc.children) do
 //!     if node.type == "text" then node.value = node.value:upper() end
@@ -36,11 +41,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use lsdocs_plugin_sdk::protocol::{
-    ConfigInfo, Diagnostic, DiagnosticsParams, InitializeParams, LogLevel, LogParams,
-    PROTOCOL_VERSION, ParseParams, ParseTransformEachParams, ProgressParams, ProjectInfo,
-    RenderParams, RenderTransformAllParams, RenderTransformEachParams, SiteInfo,
+    ConfigInfo, Data, Defines, Diagnostic, DiagnosticsParams, ExportParams, HookDecl,
+    HookDocumentParams, HookProjectParams, InitializeParams, LogLevel, LogParams, PROTOCOL_VERSION,
+    ParseParams, ProgressParams, ProjectInfo, RenderParams, SiteInfo,
 };
-use lsdocs_plugin_sdk::{BoxFuture, Context, Event, EventSink};
+use lsdocs_plugin_sdk::{BoxFuture, Context, Event, EventSink, Kind};
 use lsdocs_plugin_sdk_bindings::{DynamicPlugin, Handler, Value as Json};
 use mlua::{
     Error, Function, Lua, LuaSerdeExt, MultiValue, Result, Table, UserData, UserDataFields,
@@ -246,10 +251,6 @@ struct LuaPlugin {
     inner: DynamicPlugin,
 }
 
-fn strings(list: Option<Vec<String>>) -> Vec<String> {
-    list.unwrap_or_default()
-}
-
 impl UserData for LuaPlugin {
     fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
         fields.add_field_method_get("name", |_, this| Ok(this.inner.name.clone()));
@@ -264,17 +265,6 @@ impl UserData for LuaPlugin {
                 Ok(())
             },
         );
-        methods.add_method_mut("read", |lua, this, func: Function| {
-            this.inner.read = Some(lua_handler(lua, func)?);
-            Ok(())
-        });
-        methods.add_method_mut(
-            "transform",
-            |lua, this, (nodes, func): (Option<Vec<String>>, Function)| {
-                this.inner.apply = Some((strings(nodes), lua_handler(lua, func)?));
-                Ok(())
-            },
-        );
         methods.add_method_mut(
             "render",
             |lua, this, (formats, func): (Vec<String>, Function)| {
@@ -282,8 +272,47 @@ impl UserData for LuaPlugin {
                 Ok(())
             },
         );
-        methods.add_method_mut("render_all", |lua, this, func: Function| {
-            this.inner.render_all = Some(lua_handler(lua, func)?);
+        // `plugin:hook({ id =, scope =, stage =, reads =, writes =, before =,
+        // after = }, f)`: declares a hook.
+        methods.add_method_mut("hook", |lua, this, (decl, func): (Table, Function)| {
+            for what in ["reads", "writes"] {
+                let items: Value = decl.get(what)?;
+                let ok = match &items {
+                    Value::Nil => true,
+                    Value::Table(t) => t
+                        .clone()
+                        .sequence_values::<Value>()
+                        .all(|v| matches!(v, Ok(Value::Table(_)))),
+                    _ => false,
+                };
+                if !ok {
+                    return Err(Error::runtime(
+                        "reads and writes are lists of Node kinds, custom(), metadata(), \
+                         Export(), DOCUMENTS and ANY",
+                    ));
+                }
+            }
+            let decl: HookDecl = serde_json::from_value(to_json(&Value::Table(decl))?)
+                .map_err(|e| Error::runtime(format!("invalid hook: {e}")))?;
+            lsdocs_plugin_sdk::hooks::check_decl(&decl).map_err(Error::runtime)?;
+            this.inner.hooks.push((decl, lua_handler(lua, func)?));
+            Ok(())
+        });
+        // `plugin:defines({ nodes =, directives =, roles = })`: node kinds
+        // (`"custom:<kind>"`, or `{ name =, override = }`), directives and
+        // roles.
+        methods.add_method_mut("defines", |_, this, defines: Table| {
+            let mut value = to_json(&Value::Table(defines))?;
+            if let Some(nodes) = value.get_mut("nodes").and_then(Json::as_array_mut) {
+                for node in nodes {
+                    if let Json::String(name) = node {
+                        *node = serde_json::json!({ "name": name });
+                    }
+                }
+            }
+            let defines: Defines = serde_json::from_value(value)
+                .map_err(|e| Error::runtime(format!("invalid definitions: {e}")))?;
+            this.inner.defines = Some(defines);
             Ok(())
         });
         methods.add_method("capabilities", |lua, this, ()| {
@@ -364,6 +393,20 @@ impl UserData for LuaContext {
                 Ok(())
             },
         );
+        // The value of an export the running hook declares in its reads, as
+        // delivered; `handle` is an `Export`.
+        methods.add_method("export", |lua, this, handle: Value| {
+            let data: Data = serde_json::from_value(to_json(&handle)?)
+                .map_err(|_| Error::runtime("expected an Export"))?;
+            let Data::Export(name) = data else {
+                return Err(Error::runtime("expected an Export"));
+            };
+            let value = this
+                .ctx
+                .read_value(&name)
+                .map_err(|e| Error::runtime(e.to_string()))?;
+            to_lua(lua, &value)
+        });
         methods.add_method("diagnostic", |_, this, diagnostic: Value| {
             let diagnostic: Diagnostic = serde_json::from_value(to_json(&diagnostic)?)
                 .map_err(|e| Error::runtime(format!("invalid diagnostic: {e}")))?;
@@ -466,6 +509,7 @@ fn call(
     let site: SiteInfo = field(options, "site")?.unwrap_or_default();
     let config: ConfigInfo = field(options, "config")?.unwrap_or_default();
     let settings: Option<Json> = field(options, "settings")?;
+    let exports: serde_json::Map<String, Json> = field(options, "exports")?.unwrap_or_default();
     let init = InitializeParams {
         protocol_version: PROTOCOL_VERSION.into(),
         project,
@@ -483,31 +527,33 @@ fn call(
     let rt = runtime()?;
     let result = with_state(lua, || {
         rt.block_on(async {
+            // Deliver the exports first, as the host does before a hook.
+            for (name, value) in exports {
+                sdk_plugin
+                    .export(ExportParams { name, value }, &ctx)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
             match method {
+                "hook/document" => to_result(
+                    sdk_plugin
+                        .hook_document(decode::<HookDocumentParams>(method, params)?, &ctx)
+                        .await,
+                ),
+                "hook/project" => to_result(
+                    sdk_plugin
+                        .hook_project(decode::<HookProjectParams>(method, params)?, &ctx)
+                        .await,
+                ),
                 "initialize" => to_result(Ok(sdk_plugin.initialize_result(&setup))),
                 "parse" => to_result(
                     sdk_plugin
                         .parse(decode::<ParseParams>(method, params)?, &ctx)
                         .await,
                 ),
-                "parse/transform/each" => to_result(
-                    sdk_plugin
-                        .read(decode::<ParseTransformEachParams>(method, params)?, &ctx)
-                        .await,
-                ),
-                "render/transform/each" => to_result(
-                    sdk_plugin
-                        .apply(decode::<RenderTransformEachParams>(method, params)?, &ctx)
-                        .await,
-                ),
                 "render" => to_result(
                     sdk_plugin
                         .render(decode::<RenderParams>(method, params)?, &ctx)
-                        .await,
-                ),
-                "render/transform/all" => to_result(
-                    sdk_plugin
-                        .render_all(decode::<RenderTransformAllParams>(method, params)?, &ctx)
                         .await,
                 ),
                 other => Err(format!("unknown method {other:?}")),
@@ -521,7 +567,8 @@ fn call(
         if method == "render" {
             output_as_string(lua, &result, t)?;
         }
-        if method == "render/transform/all"
+        // And each file a project hook writes.
+        if method == "hook/project"
             && let (Some(Json::Array(files)), Ok(Some(lua_files))) =
                 (result.get("files"), t.get::<Option<Table>>("files"))
         {
@@ -542,6 +589,73 @@ fn call(
         result_lua,
         to_lua(lua, &Json::Array(events))?,
     ]))
+}
+
+/// Checks the name in a piece of data: `kind` is "node", "metadata" or
+/// "export".
+fn check_data(kind: &str, name: String) -> Result<()> {
+    let data = match kind {
+        "node" => Data::Node(name),
+        "metadata" => Data::Metadata(name),
+        _ => Data::Export(name),
+    };
+    lsdocs_plugin_sdk::hooks::check_data(&data).map_err(Error::runtime)
+}
+
+/// A table `{ key = value }`, as a hook's `reads` and `writes` hold.
+fn item(lua: &Lua, key: &str, value: impl mlua::IntoLua) -> Result<Table> {
+    let t = lua.create_table()?;
+    t.set(key, value)?;
+    Ok(t)
+}
+
+/// The hook API of the module table: `Scope`, `Stage`, `Node` (a member per
+/// core node kind), `custom`, `metadata`, `Export`, `ANY` and `DOCUMENTS`.
+fn hooks_api(lua: &Lua, m: &Table, object_mt: &Table) -> Result<()> {
+    let scope = lua.create_table()?;
+    scope.set("DOCUMENT", "document")?;
+    scope.set("PROJECT", "project")?;
+    m.set("Scope", scope)?;
+    let stage = lua.create_table()?;
+    for name in ["structure", "resolve", "decorate", "assemble"] {
+        stage.set(name.to_uppercase(), name)?;
+    }
+    m.set("Stage", stage)?;
+    // From the Rust SDK's list, so the two cannot drift apart.
+    let node = lua.create_table()?;
+    for kind in Kind::ALL {
+        node.set(kind.name().to_uppercase(), item(lua, "node", kind.name())?)?;
+    }
+    m.set("Node", node)?;
+    m.set(
+        "custom",
+        lua.create_function(|lua, kind: String| {
+            let name = format!("custom:{kind}");
+            check_data("node", name.clone())?;
+            item(lua, "node", name)
+        })?,
+    )?;
+    m.set(
+        "metadata",
+        lua.create_function(|lua, key: String| {
+            check_data("metadata", key.clone())?;
+            item(lua, "metadata", key)
+        })?,
+    )?;
+    m.set(
+        "Export",
+        lua.create_function(|lua, name: String| {
+            check_data("export", name.clone())?;
+            item(lua, "export", name)
+        })?,
+    )?;
+    // `any` and `documents` are (empty) maps.
+    for (global, key) in [("ANY", "any"), ("DOCUMENTS", "documents")] {
+        let empty = lua.create_table()?;
+        empty.set_metatable(Some(object_mt.clone()))?;
+        m.set(global, item(lua, key, empty)?)?;
+    }
+    Ok(())
 }
 
 /// The module table.
@@ -575,6 +689,7 @@ pub fn open(lua: &Lua) -> Result<Table> {
     )?;
     let object_mt = lua.create_table()?;
     object_mt.set("__name", OBJECT)?;
+    hooks_api(lua, &m, &object_mt)?;
     m.set(
         "object",
         lua.create_function(move |lua, t: Option<Table>| {

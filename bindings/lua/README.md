@@ -1,7 +1,7 @@
 # lsdocs-plugin for Lua
 
 Write [lsdocs] plugins in Lua 5.4 or LuaJIT. A plugin is a set of Lua
-functions handling parse, transform and render requests; the protocol
+functions handling parse and render requests and hooks; the protocol
 (framing, handshake, cancellation, shutdown) runs in Rust, bound with
 [mlua].
 
@@ -10,7 +10,12 @@ local lsdocs = require("lsdocs_plugin")
 
 local plugin = lsdocs.plugin("shout", "0.1.0")
 
-plugin:transform({ "text" }, function(params, ctx)
+plugin:hook({
+  id = "shout",
+  scope = lsdocs.Scope.DOCUMENT,
+  stage = lsdocs.Stage.DECORATE,
+  writes = { lsdocs.Node.TEXT },
+}, function(params, ctx)
   local doc = params.document
   for _, node in ipairs(doc.children) do
     if node.type == "text" then
@@ -30,14 +35,27 @@ The site config runs it like any plugin: `command = ["lua", "shout.lua"]`.
   lists the settings files the plugin reads, relative to `.config/`, with
   `{name}` for its name in the site config
   (`"lsdocs/{name}/settings.toml"`).
+- Hooks: `plugin:hook({ id=, scope=, stage=, reads=, writes=, before=,
+  after= }, f)`. `scope` is `lsdocs.Scope.DOCUMENT` or `.PROJECT`, `stage`
+  one of `lsdocs.Stage.STRUCTURE`, `.RESOLVE`, `.DECORATE`, `.ASSEMBLE`.
+  `reads` and `writes` list `lsdocs.Node.SECTION` (one member per core node
+  kind), `lsdocs.custom(kind)`, `lsdocs.metadata(key)`, `lsdocs.Export(name)`,
+  `lsdocs.DOCUMENTS` and `lsdocs.ANY`; leaving one out means anything, so a
+  document hook without `writes` is a rewrite hook. A hook writes only the
+  exports it names (`lsdocs.ANY` does not cover exports). Bad names raise a Lua
+  error. `f(params, ctx)` gets `{ hook, document }` (a project hook only
+  `{ hook }`). A document hook that writes no node kind returns `{ metadata,
+  exports }` (`lsdocs.null` removes a metadata key; returning a document is
+  an error); one that writes a node kind or `ANY` returns the document,
+  alone or under `document`; a project hook returns `{ exports, documents,
+  files }`. Any may add `diagnostics` and `dependencies`. `ctx:export(handle)`
+  reads an export the hook declares in `reads`, as delivered.
+  `plugin:defines({ nodes=, directives=, roles= })` declares definitions.
 - Handlers, each `function(params, ctx)` returning the result:
-  `plugin:parse(extensions, f)`, `plugin:read(f)`,
-  `plugin:transform(nodes, f)`, `plugin:render(formats, f)`,
-  `plugin:render_all(f)`. `params` is the request as the protocol schema
-  shapes it. Shorthand results: `parse` and `transform` may return the
-  document alone; `read` any value (taken as `data`); `render` a string
-  (taken as `output`, with `extension` set to the format); `render_all` a
-  list of files.
+  `plugin:parse(extensions, f)`, `plugin:render(formats, f)`. `params` is the
+  request as the protocol schema shapes it. Shorthand results: `parse` may
+  return the document alone; `render` a string (taken as `output`, with
+  `extension` set to the format).
 - `ctx.project` (`root`, `source_dir`, `files`), `ctx.site` (`title`,
   `base_url`), `ctx.settings` (each config
   file mapped to its text; a missing one is `nil`), `ctx.config` (`dir`,
@@ -46,8 +64,9 @@ The site config runs it like any plugin: `command = ["lua", "shout.lua"]`.
 - `plugin:capabilities()`, `plugin:serve()` (until the host is done),
   and for tests `lsdocs_plugin.call(plugin, method, params, options)`,
   which runs one handler in-process as the host would and returns
-  `result, events` (`options`: `project`, `site`, `settings`, `config`). Render
-  output comes back as a string.
+  `result, events` (`options`: `project`, `site`, `settings`, `config`,
+  `exports`). Render output, and that of each file a project hook writes,
+  comes back as a string.
 
 ## Values
 
@@ -90,8 +109,6 @@ library is needed to build it.
 
 - No async handlers: handlers are plain functions, one at a time.
 - Context events reach the host when the handler returns.
-- No syntax declarations or generated documents (as for Python and
-  Node.js).
 - `luarocks install lsdocs-plugin` installs the prebuilt module attached to the
   GitHub release (`lsdocs-plugin-lua/v<version>`) for Lua 5.4 or LuaJIT on Linux
   (glibc) and macOS (x86_64 and aarch64) and Windows (x86_64, a Lua whose

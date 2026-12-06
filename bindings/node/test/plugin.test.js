@@ -7,13 +7,29 @@ const os = require('node:os')
 const path = require('node:path')
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { definePlugin, PROTOCOL_VERSION } = require('..')
+const {
+  definePlugin,
+  PROTOCOL_VERSION,
+  Scope,
+  Stage,
+  Node,
+  metadata,
+  Export,
+  custom,
+  ANY,
+  DOCUMENTS,
+} = require('..')
 const testing = require('../testing')
 
 const text = (value) => ({ type: 'text', value })
 const doc = (...lines) => ({ source: 'a.txt', children: lines.map(text) })
 
+/** A plugin with one rewrite hook `t` (it declares no reads or writes). */
+const rewriting = (definition, handler) =>
+  definePlugin(definition).hook({ id: 't', scope: Scope.DOCUMENT, stage: Stage.DECORATE }, handler)
+
 function makePlugin() {
+  const counts = new Export('counts')
   return definePlugin({
     name: 'sample',
     version: '1.2.3',
@@ -21,16 +37,6 @@ function makePlugin() {
       extensions: ['txt'],
       // Bare document shorthand, without `source`.
       handler: (params) => ({ children: params.text.split('\n').map(text) }),
-    },
-    read: (params) => params.document.children.length,
-    transform: {
-      nodes: ['text'],
-      async handler(params, ctx) {
-        ctx.info(`applying with ${JSON.stringify(params.collected)}`)
-        await new Promise((resolve) => setTimeout(resolve, 5))
-        for (const node of params.document.children) node.value = node.value.toUpperCase()
-        return { document: params.document, diagnostics: [{ severity: 'hint', message: 'shouted' }] }
-      },
     },
     render: {
       formats: ['txt', 'bin'],
@@ -43,15 +49,42 @@ function makePlugin() {
       },
     },
   })
+    .hook(
+      { id: 'count', scope: Scope.DOCUMENT, stage: Stage.STRUCTURE, writes: [counts] },
+      (params) => ({ exports: { counts: params.document.children.length } }),
+    )
+    .hook(
+      {
+        id: 'shout',
+        scope: Scope.DOCUMENT,
+        stage: Stage.DECORATE,
+        reads: [Node.TEXT, counts],
+        writes: [Node.TEXT],
+      },
+      async (params, ctx) => {
+        ctx.info(`shouting with ${JSON.stringify(ctx.export(counts))}`)
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        for (const node of params.document.children) node.value = node.value.toUpperCase()
+        return { document: params.document, diagnostics: [{ severity: 'hint', message: 'shouted' }] }
+      },
+    )
 }
 
 test('capabilities follow the handlers', () => {
-  assert.deepEqual(makePlugin().capabilities, {
+  const { hooks, ...rest } = makePlugin().capabilities
+  assert.deepEqual(rest, {
     parse: { extensions: ['txt'] },
-    transform: { nodes: ['text'], each: true },
     render: { formats: ['txt', 'bin'] },
     max_concurrency: 1,
   })
+  assert.deepEqual(
+    hooks.map((h) => [h.id, h.scope, h.stage]),
+    [
+      ['count', 'document', 'structure'],
+      ['shout', 'document', 'decorate'],
+    ],
+  )
+  assert.ok(hooks[1].reads.some((r) => r.node === 'text'))
   assert.deepEqual(definePlugin({ name: 'empty' }).capabilities, { max_concurrency: 1 })
 })
 
@@ -68,18 +101,20 @@ test('parse shorthand fills in the document', async () => {
   assert.deepEqual(events, [])
 })
 
-test('read and async apply', async () => {
+test('inspect then async rewrite', async () => {
   const plugin = makePlugin()
-  const collected = await testing.read(plugin, doc('a', 'b'))
-  assert.deepEqual(collected.result, { data: 2 })
+  const counted = await testing.hookDocument(plugin, 'count', doc('a', 'b'))
+  assert.deepEqual(counted.result, { exports: { counts: 2 } })
 
-  const { result, events } = await testing.apply(plugin, doc('a', 'b'), { 'a.txt': 2 })
+  const { result, events } = await testing.hookDocument(plugin, 'shout', doc('a', 'b'), {
+    exports: { counts: { 'a.txt': 2 } },
+  })
   assert.deepEqual(
     result.document.children.map((n) => n.value),
     ['A', 'B'],
   )
   assert.deepEqual(result.diagnostics, [{ severity: 'hint', message: 'shouted' }])
-  assert.deepEqual(events, [{ kind: 'log', level: 'info', message: 'applying with {"a.txt":2}' }])
+  assert.deepEqual(events, [{ kind: 'log', level: 'info', message: 'shouting with {"a.txt":2}' }])
 })
 
 test('render strings and bytes', async () => {
@@ -90,45 +125,49 @@ test('render strings and bytes', async () => {
   assert.deepEqual(bin.result, { output: Buffer.from([104, 105, 0, 255]), extension: 'dat' })
 })
 
-test('renderAll returns extra files', async () => {
+test('a project hook returns extra files', async () => {
+  const pagesExport = new Export('pages')
   const plugin = definePlugin({
     name: 'site',
     render: { formats: ['txt'], handler: () => 'page' },
-    async renderAll(params) {
-      const paths = params.pages.map((page) => page.path)
-      // A bare list of files; outputs may be strings or bytes.
-      return [
-        { path: 'index.txt', output: paths.join('\n') },
-        { path: 'raw.bin', output: new Uint8Array([0, 255]) },
-      ]
+  }).hook(
+    { id: 'files', scope: Scope.PROJECT, stage: Stage.ASSEMBLE, reads: [pagesExport], writes: [] },
+    async (_params, ctx) => {
+      const paths = ctx.export(pagesExport).map((page) => page.path)
+      // Outputs may be strings or bytes.
+      return {
+        files: [
+          { path: 'index.txt', output: paths.join('\n') },
+          { path: 'raw.bin', output: new Uint8Array([0, 255]) },
+        ],
+      }
     },
-  })
-  assert.equal(plugin.capabilities.render?.all, true)
+  )
+  assert.ok(plugin.capabilities.hooks.some((h) => h.id === 'files'))
   const pages = [
     { source: 'a.txt', path: 'a.txt' },
     { source: 'b.txt', path: 'b.txt' },
   ]
-  const { result } = await testing.renderAll(plugin, pages, 'txt')
+  const { result } = await testing.hookProject(plugin, 'files', { exports: { pages } })
   assert.deepEqual(result, {
     files: [
       { path: 'index.txt', output: Buffer.from('a.txt\nb.txt') },
       { path: 'raw.bin', output: Buffer.from([0, 255]) },
     ],
   })
-  assert.throws(() => definePlugin({ name: 'x', renderAll: () => [] }), /renderAll needs render/)
+  for (const removed of ['read', 'transform', 'renderAll']) {
+    assert.throws(() => definePlugin({ name: 'x', [removed]: () => null }), new RegExp(`${removed} was removed`))
+  }
 })
 
 test('context settings, progress and diagnostics', async () => {
-  const plugin = definePlugin({
-    name: 'ctx',
-    transform(params, ctx) {
-      ctx.progress('halfway', 50)
-      ctx.diagnostic({ severity: 'warning', message: 'careful', code: 'x' })
-      ctx.log('debug', `depth=${ctx.settings.depth} name=${ctx.config.name}`)
-      return params.document
-    },
+  const plugin = rewriting({ name: 'ctx' }, (params, ctx) => {
+    ctx.progress('halfway', 50)
+    ctx.diagnostic({ severity: 'warning', message: 'careful', code: 'x' })
+    ctx.log('debug', `depth=${ctx.settings.depth} name=${ctx.config.name}`)
+    return params.document
   })
-  const { events } = await testing.apply(plugin, doc(), null, {
+  const { events } = await testing.hookDocument(plugin, 't', doc(), {
     settings: { depth: 2 },
     config: { dir: '/c', name: 't' },
   })
@@ -140,13 +179,10 @@ test('context settings, progress and diagnostics', async () => {
 })
 
 test('errors carry their stack', async () => {
-  const plugin = definePlugin({
-    name: 'broken',
-    transform() {
-      throw new RangeError('no good')
-    },
+  const plugin = rewriting({ name: 'broken' }, () => {
+    throw new RangeError('no good')
   })
-  await assert.rejects(testing.apply(plugin, doc()), (err) => {
+  await assert.rejects(testing.hookDocument(plugin, 't', doc()), (err) => {
     assert.match(err.message, /^RangeError: no good/)
     assert.match(err.message, /plugin\.test\.js/)
     return true
@@ -154,8 +190,8 @@ test('errors carry their stack', async () => {
 })
 
 test('invalid results are reported', async () => {
-  const plugin = definePlugin({ name: 'bad', transform: () => ({ document: 'not a document' }) })
-  await assert.rejects(testing.apply(plugin, doc()), /invalid render\/transform\/each result/)
+  const plugin = rewriting({ name: 'bad' }, () => ({ document: 'not a document' }))
+  await assert.rejects(testing.hookDocument(plugin, 't', doc()), /hook `t` returned an invalid document/)
 })
 
 test('bad definitions are rejected', () => {
@@ -165,29 +201,210 @@ test('bad definitions are rejected', () => {
 })
 
 test('bad log level', async () => {
-  const plugin = definePlugin({ name: 'bad', transform: (_p, ctx) => ctx.log('loud', 'x') })
-  await assert.rejects(testing.apply(plugin, doc()), /unknown log level "loud"/)
+  const plugin = rewriting({ name: 'bad' }, (_p, ctx) => ctx.log('loud', 'x'))
+  await assert.rejects(testing.hookDocument(plugin, 't', doc()), /unknown log level "loud"/)
 })
 
 test('config files are read when the session starts', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lsdocs-node-config-'))
   fs.mkdirSync(path.join(dir, 'acme', 't'), { recursive: true })
   fs.writeFileSync(path.join(dir, 'acme', 't', 'settings.toml'), 'depth = 4\n')
-  const plugin = definePlugin({
-    name: 'cfg',
-    configFiles: ['acme/{name}/settings.toml', 'acme/{name}/x.ini'],
-    transform(params, ctx) {
+  const plugin = rewriting(
+    { name: 'cfg', configFiles: ['acme/{name}/settings.toml', 'acme/{name}/x.ini'] },
+    (params, ctx) => {
       ctx.log('info', JSON.stringify(ctx.settings))
       return params.document
     },
-  })
+  )
   const config = { dir, name: 't' }
   const { result } = await testing.call(plugin, 'initialize', {}, { config })
   assert.deepEqual(result.config_files, ['acme/t/settings.toml', 'acme/t/x.ini'])
-  const { events } = await testing.apply(plugin, doc(), null, { config })
+  const { events } = await testing.hookDocument(plugin, 't', doc(), { config })
   fs.rmSync(dir, { recursive: true, force: true })
   assert.deepEqual(JSON.parse(events[0].message), {
     'acme/t/settings.toml': 'depth = 4\n',
     'acme/t/x.ini': null,
   })
+})
+
+// ---- hooks ----
+
+test('a hook declaration is sent', () => {
+  const plugin = definePlugin({ name: 'p', version: '0.1.0' })
+  plugin.hook(
+    {
+      id: 'toc',
+      scope: Scope.DOCUMENT,
+      stage: Stage.DECORATE,
+      reads: [Node.SECTION, Node.HEADING],
+      writes: [metadata('toc')],
+    },
+    () => ({ metadata: { toc: [] } }),
+  )
+  assert.deepEqual(plugin.capabilities.hooks, [
+    {
+      id: 'toc',
+      scope: 'document',
+      stage: 'decorate',
+      reads: [{ node: 'section' }, { node: 'heading' }],
+      writes: [{ metadata: 'toc' }],
+    },
+  ])
+})
+
+test('every kind of data and ordering is declared', () => {
+  const plugin = definePlugin({ name: 'p' })
+  plugin.hook(
+    {
+      id: 'all',
+      scope: Scope.PROJECT,
+      stage: Stage.ASSEMBLE,
+      reads: [custom('mermaid'), new Export('pages'), ANY],
+      writes: [DOCUMENTS],
+      before: ['q/*'],
+      after: ['q/x'],
+    },
+    () => null,
+  )
+  plugin.hook({ id: 'open', scope: Scope.DOCUMENT, stage: Stage.STRUCTURE }, () => null)
+  const [all, open] = plugin.capabilities.hooks
+  assert.deepEqual(all, {
+    id: 'all',
+    scope: 'project',
+    stage: 'assemble',
+    reads: [{ node: 'custom:mermaid' }, { export: 'pages' }, { any: {} }],
+    writes: [{ documents: {} }],
+    before: ['q/*'],
+    after: ['q/x'],
+  })
+  // Left out: reads and writes mean anything.
+  assert.deepEqual(open, { id: 'open', scope: 'document', stage: 'structure' })
+})
+
+test('node kinds come from the SDK', () => {
+  assert.deepEqual({ ...Node.SECTION }, { node: 'section' })
+  assert.deepEqual({ ...Node.LIST_ITEM }, { node: 'list_item' })
+  assert.deepEqual({ ...Node.OBJECT_TARGET }, { node: 'object_target' })
+})
+
+test('bad names are type errors', () => {
+  assert.throws(() => metadata(''), TypeError)
+  assert.throws(() => new Export('a b'), TypeError)
+  assert.throws(() => custom(''), TypeError)
+  const plugin = definePlugin({ name: 'p' })
+  assert.throws(
+    () => plugin.hook({ id: 'x', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: ['heading'] }, () => null),
+    TypeError,
+  )
+  assert.throws(() => plugin.hook({ id: 'x', scope: 'galaxy', stage: Stage.DECORATE }, () => null), TypeError)
+  assert.throws(() => plugin.hook({ id: 'x', scope: Scope.DOCUMENT, stage: Stage.DECORATE }, 5), TypeError)
+})
+
+test('an inspect hook returns metadata and exports', async () => {
+  const plugin = definePlugin({ name: 'p' })
+  plugin.hook(
+    {
+      id: 'toc',
+      scope: Scope.DOCUMENT,
+      stage: Stage.DECORATE,
+      writes: [metadata('toc'), metadata('old'), new Export('headings')],
+    },
+    (params) => {
+      assert.equal(params.hook, 'toc')
+      const n = params.document.children.length
+      return { metadata: { toc: [n], old: null }, exports: { headings: n }, dependencies: ['x.txt'] }
+    },
+  )
+  // No node kind written, so it is an inspect hook.
+  const { result } = await testing.hookDocument(plugin, 'toc', doc('a', 'b'))
+  assert.deepEqual(result.metadata, { toc: [2], old: null })
+  assert.deepEqual(result.exports, { headings: 2 })
+  assert.deepEqual(result.dependencies, ['x.txt'])
+  assert.equal(result.document, undefined)
+})
+
+test('an inspect hook cannot return a document', async () => {
+  const plugin = definePlugin({ name: 'p' })
+  plugin.hook(
+    { id: 'toc', scope: Scope.DOCUMENT, stage: Stage.DECORATE, writes: [metadata('toc')] },
+    (params) => params.document,
+  )
+  await assert.rejects(testing.hookDocument(plugin, 'toc', doc('a')), /toc.*cannot return a document/)
+})
+
+test('undeclared writes are errors', async () => {
+  const plugin = definePlugin({ name: 'p' })
+  plugin.hook(
+    { id: 'toc', scope: Scope.DOCUMENT, stage: Stage.DECORATE, writes: [metadata('toc')] },
+    () => ({ metadata: { other: 1 } }),
+  )
+  await assert.rejects(testing.hookDocument(plugin, 'toc', doc('a')), /other/)
+})
+
+test('a rewrite hook returns the document', async () => {
+  const plugin = definePlugin({ name: 'p' })
+  plugin.hook(
+    { id: 'shout', scope: Scope.DOCUMENT, stage: Stage.DECORATE, writes: [Node.TEXT] },
+    (params) => {
+      for (const node of params.document.children) node.value = node.value.toUpperCase()
+      return params.document
+    },
+  )
+  // Without `writes` it is a rewrite hook too: anything may be written.
+  plugin.hook({ id: 'any', scope: Scope.DOCUMENT, stage: Stage.DECORATE }, async (params) => ({
+    document: params.document,
+  }))
+  const { result } = await testing.hookDocument(plugin, 'shout', doc('a'))
+  assert.deepEqual(result.document.children, [text('A')])
+  const again = await testing.hookDocument(plugin, 'any', doc('a'))
+  assert.deepEqual(again.result.document.children, [text('a')])
+})
+
+test('a project hook reads exports through the context', async () => {
+  const plugin = definePlugin({ name: 'p' })
+  const headings = new Export('headings')
+  plugin.hook(
+    {
+      id: 'tree',
+      scope: Scope.PROJECT,
+      stage: Stage.RESOLVE,
+      reads: [headings],
+      writes: [new Export('tree')],
+    },
+    (params, ctx) => {
+      assert.deepEqual(params, { hook: 'tree' })
+      return { exports: { tree: Object.keys(ctx.export(headings)).sort() } }
+    },
+  )
+  const { result } = await testing.hookProject(plugin, 'tree', { exports: { headings: { 'b.txt': 1, 'a.txt': 2 } } })
+  assert.deepEqual(result.exports, { tree: ['a.txt', 'b.txt'] })
+})
+
+test('reading an undeclared or undelivered export fails', async () => {
+  const plugin = definePlugin({ name: 'p' })
+  plugin.hook({ id: 'tree', scope: Scope.PROJECT, stage: Stage.RESOLVE, writes: [] }, (_p, ctx) => {
+    ctx.export(new Export('headings'))
+  })
+  await assert.rejects(testing.hookProject(plugin, 'tree', { exports: { headings: {} } }), /headings/)
+  plugin.hook(
+    { id: 'late', scope: Scope.PROJECT, stage: Stage.RESOLVE, reads: [new Export('later')], writes: [] },
+    (_p, ctx) => {
+      ctx.export(new Export('later'))
+    },
+  )
+  await assert.rejects(testing.hookProject(plugin, 'late'), /later.*not been delivered/)
+})
+
+test('defines are declared per session', async () => {
+  const plugin = definePlugin({ name: 'p' })
+  plugin.defines({ nodes: ['custom:note', { name: 'custom:x', override: true }] })
+  const { result } = await testing.call(plugin, 'initialize', { protocol_version: PROTOCOL_VERSION })
+  assert.deepEqual(result.capabilities.defines, {
+    nodes: [{ name: 'custom:note' }, { name: 'custom:x', override: true }],
+  })
+})
+
+test('every node kind of the SDK has a member', () => {
+  const kinds = require('../native.js').nodeKinds()
+  assert.deepEqual(Object.keys(Node), kinds.map((k) => k.toUpperCase()))
 })

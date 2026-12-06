@@ -83,10 +83,6 @@ local function entries(nodes, depth, from)
   return out
 end
 
-plugin:read(function(params, ctx)
-  return { sections = entries(params.document.children, settings(ctx).depth or 3) }
-end)
-
 -- A list of links to `items`, with each item's children nested inside it.
 local function link_list(items)
   local out = {}
@@ -122,10 +118,27 @@ local function concat(a, b, from)
   return out
 end
 
-plugin:transform({ "section" }, function(params, ctx)
+-- Reads the section tree; writes the `toc` metadata, and with `inline =
+-- true` the `custom:toc` node inserted into the first section and the list
+-- nodes inside it (declared either way: it only adds ordering).
+plugin:hook({
+  id = "toc",
+  scope = lsdocs.Scope.DOCUMENT,
+  stage = lsdocs.Stage.DECORATE,
+  reads = { lsdocs.Node.SECTION, lsdocs.Node.HEADING },
+  writes = {
+    lsdocs.metadata("toc"),
+    lsdocs.custom("toc"),
+    lsdocs.Node.LIST,
+    lsdocs.Node.LIST_ITEM,
+    lsdocs.Node.PARAGRAPH,
+    lsdocs.Node.LINK,
+    lsdocs.Node.TEXT,
+  },
+}, function(params, ctx)
   local document = params.document
-  local collected = params.collected or {}
-  local sections = (collected[document.source] or {}).sections or {}
+  local config = settings(ctx)
+  local sections = entries(document.children, config.depth or 3)
   if #sections > 0 then
     local first = sections[1]
     local toc = concat(first.level == 1 and first.children or { first }, sections, 2)
@@ -141,7 +154,7 @@ plugin:transform({ "section" }, function(params, ctx)
         break
       end
     end
-    if settings(ctx).inline and #items > 0 and title ~= nil then
+    if config.inline and #items > 0 and title ~= nil then
       local children = title.children or {}
       title.children = children
       local at = (children[1] and children[1].type == "heading") and 2 or 1
