@@ -13,6 +13,7 @@
         lsdocs-rpc,
         lsdocs-plugin-sdk,
         lsdocs-plugin-sdk-bindings,
+        lsdocs-plugin-sdk-derive,
         lsdocs-plugin-python,
         lsdocs-plugin-node
     ],
