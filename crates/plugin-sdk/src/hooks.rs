@@ -1005,7 +1005,7 @@ impl ProjectOutput {
 // ---------------------------------------------------------------------------
 
 /// Runs a [`Hook<Inspect>`]: looks at a document and answers with
-/// metadata changes and export values.
+/// metadata changes and collection entries.
 pub trait InspectDocument: Send + Sync + 'static {
     /// Runs the hook on one document.
     fn run(
@@ -1230,8 +1230,9 @@ impl Registered {
     }
 }
 
-/// The collection names a declaration reads.
-pub(crate) fn collections_read(reads: &[Data]) -> Vec<String> {
+/// The names of the collections among `data` (a declaration's reads or
+/// writes).
+pub fn collections_read(reads: &[Data]) -> Vec<String> {
     reads
         .iter()
         .filter_map(|d| match d {

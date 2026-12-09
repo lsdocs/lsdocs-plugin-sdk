@@ -8,7 +8,7 @@ The SDKs for writing lsdocs plugins:
 
 | Path | What |
 |---|---|
-| `crates/plugin-sdk` | `lsdocs-plugin-sdk`: the Rust SDK (`Parser`, `Renderer`, hooks with typed exports, `Plugin`, `Context`, `serve()`, settings from `.config/`, testing helpers). |
+| `crates/plugin-sdk` | `lsdocs-plugin-sdk`: the Rust SDK (`Parser`, `Renderer`, hooks with typed collections, `#[derive(Shape)]`, the stash, `Plugin`, `Context`, `serve()`, settings from `.config/`, testing helpers). |
 | `crates/rpc` | `lsdocs-rpc`: msgpack-rpc envelope, framing, `Peer` / `Router` / `Connection`, transports (stdio, named pipe / unix socket), stdout protection. |
 | `crates/plugin-sdk-bindings` | `lsdocs-plugin-sdk-bindings`: value-based handlers turned into an SDK `Plugin`, shared by the bindings. |
 | `bindings/python` | `lsdocs-plugin` for Python (pyo3 extension + package `lsdocs_plugin`). |
@@ -25,8 +25,9 @@ adapt idioms.
 - Python and Node.js types (`TypedDict`s in `_native.pyi`, `index.d.ts`)
   are written by hand, not generated from the protocol's schemas.
 - Free-threaded Python builds have never been tried.
-- `testing::run_hooks` skips `assemble` hooks (there are no rendered
-  pages) and drops project hooks' diagnostics.
+- `testing::run` (and the bindings' `run`) skips `assemble` hooks (there
+  are no rendered pages), ignores `before` / `after`, and does not check
+  entries against shapes or make stash paths absolute, as the host does.
 - Lua: handlers are plain functions, one at a time (no async handlers);
   an empty table is sent as an empty list except as `metadata` (see
   `bindings/lua/README.md`).

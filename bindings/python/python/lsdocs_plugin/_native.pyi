@@ -26,11 +26,19 @@ class Context:
         """``dir`` (the site's ``.config/``) and ``name`` (the plugin's
         name in the site config)."""
 
-    def export(self, handle: Any) -> Any:
-        """The value of an export the running hook declares in its reads
-        (``handle`` is an ``Export``), as delivered: for a per-document
-        export, a dict from document source to value. Raises if the hook
-        does not declare it or it has not been delivered."""
+    def entries(self, collection: Any) -> list[dict[str, Any]]:
+        """The entries of a collection the running hook (or the renderer)
+        declares in its reads (``collection`` is a ``Collection`` or its
+        name): ``{"from", "source", "value"}`` each, in the host's order.
+        Raises if it is not declared or has not been delivered."""
+
+    def is_unread(self, collection: Any) -> bool:
+        """Whether no configured plugin reads ``collection``, which this
+        plugin writes: the host drops its entries."""
+
+    @property
+    def stash(self) -> Stash:
+        """The plugin's stash: its directory for files it makes."""
 
     def log(self, level: str, message: str) -> None:
         """Logs at ``"error"``, ``"warn"``, ``"info"``, ``"debug"`` or ``"trace"``."""
@@ -43,6 +51,20 @@ class Context:
         """Reports a diagnostic: ``severity``, ``message``, and optionally
         ``source``, ``span`` and ``code``."""
 
+class Stash:
+    """The plugin's directory for files it makes during the build."""
+
+    @property
+    def dir(self) -> str | None:
+        """The directory, or None if the session has none."""
+
+    def write(self, path: str, data: bytes) -> dict[str, str]:
+        """Writes ``data`` to ``path`` (relative, inside the stash) and
+        returns the file content naming it: ``{"stash": path}``."""
+
+    def read(self, file: dict[str, Any]) -> bytes:
+        """The bytes of a file entry's ``content``."""
+
 class NativePlugin:
     def __init__(
         self,
@@ -51,15 +73,32 @@ class NativePlugin:
         max_concurrency: int | None = 1,
         config_files: list[str] = ...,
     ) -> None: ...
-    def set_parse(self, extensions: list[str], func: Callable[..., Any]) -> None: ...
-    def set_render(self, formats: list[str], func: Callable[..., Any]) -> None: ...
+    def set_parse(
+        self,
+        extensions: list[str],
+        func: Callable[..., Any],
+        builtins: dict[str, Any] | None = None,
+    ) -> None: ...
+    def set_render(
+        self,
+        formats: list[str],
+        func: Callable[..., Any],
+        reads: list[dict[str, Any]] = ...,
+        writes: list[dict[str, Any]] = ...,
+    ) -> None: ...
     def add_hook(self, decl: dict[str, Any], func: Callable[..., Any]) -> None: ...
     def set_defines(self, defines: dict[str, Any]) -> None: ...
     def capabilities(self) -> dict[str, Any]: ...
 
-def check_data(kind: str, name: str) -> None:
-    """Raises ``ValueError`` if ``name`` is malformed for ``kind`` (``"node"``,
-    ``"metadata"`` or ``"export"``)."""
+PAGES_SHAPE: Any
+FILES_SHAPE: Any
+
+def check_data(item: dict[str, Any]) -> None:
+    """Raises ``ValueError`` if the data item (in wire form) is malformed."""
+
+def check_hook(decl: dict[str, Any]) -> None:
+    """Raises ``ValueError``, naming the hook, if the declaration lacks
+    ``reads`` or ``writes`` or is malformed."""
 
 def serve(plugin: NativePlugin) -> None: ...
 def call(
@@ -70,5 +109,15 @@ def call(
     settings: Any = None,
     config: dict[str, str] | None = None,
     project: dict[str, Any] | None = None,
-    exports: dict[str, Any] | None = None,
+    collections: dict[str, Any] | None = None,
+    stash: str | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]: ...
+def run(
+    plugin: NativePlugin,
+    documents: list[dict[str, Any]],
+    site: dict[str, Any] | None = None,
+    settings: Any = None,
+    config: dict[str, str] | None = None,
+    project: dict[str, Any] | None = None,
+    stash: str | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]: ...

@@ -810,7 +810,7 @@ impl Context {
 /// build, kept between builds. Files in it reach other plugins as
 /// [`shape::File`] values, through collections (the host's
 /// [`FILES`] collection copies them to the output).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Stash {
     dir: Option<PathBuf>,
 }
@@ -1127,6 +1127,11 @@ pub mod testing {
         /// document of a document hook).
         pub fn entries(&self, name: &str) -> Vec<Entry> {
             self.collections.get(name).cloned().unwrap_or_default()
+        }
+
+        /// Every collection the hooks wrote to, by name, with its entries.
+        pub fn collections(&self) -> &std::collections::BTreeMap<String, Vec<Entry>> {
+            &self.collections
         }
 
         /// The documents alone.

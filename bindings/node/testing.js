@@ -8,34 +8,61 @@
  *
  * `result` is normalized to the full protocol shape; `events` lists the log
  * lines, progress and diagnostics the handler sent, each with a `kind`.
- * Render output (and the output of each file a project hook writes) is
- * returned as a Buffer. For hooks, `exports` in the options are the values the host
- * delivers before the hook runs, by export name.
+ * Render output is returned as a Buffer. `collections` in the options are
+ * the entries the host delivers before the call, by collection name (each
+ * `{ from, source, value }`, `from` defaulting to `"test"`); `stash` is the
+ * session's stash directory.
+ *
+ * `run(plugin, documents)` runs every hook, delivering collections between
+ * them as the host does.
  */
 
 const native = require('./native.js')
 
 const json = (value) => (value === undefined ? undefined : JSON.stringify(value))
 
-async function call(plugin, method, params = null, { project, site, settings, config, exports } = {}) {
+/** JSON with bytes (Buffer, Uint8Array) as arrays of byte values. */
+const bytesJson = (value) =>
+  value === undefined
+    ? undefined
+    : JSON.stringify(value, (_key, v) => {
+        if (v instanceof Uint8Array) return Array.from(v)
+        if (v && v.type === 'Buffer' && Array.isArray(v.data)) return v.data
+        return v
+      })
+
+async function call(plugin, method, params = null, { project, site, settings, config, collections, stash } = {}) {
   const reply = JSON.parse(
     await native.call(
       plugin.native,
       method,
-      JSON.stringify(params),
+      bytesJson(params),
       json(site),
       json(settings),
       json(config),
       json(project),
-      json(exports),
+      bytesJson(collections),
+      stash,
     ),
   )
-  const toBuffer = (value) => {
-    if (Array.isArray(value?.output)) value.output = Buffer.from(value.output)
+  if (method === 'render' && Array.isArray(reply.result?.output)) {
+    reply.result.output = Buffer.from(reply.result.output)
   }
-  if (method === 'render') toBuffer(reply.result)
-  if (method === 'hook/project') (reply.result.files ?? []).forEach(toBuffer)
   return reply
+}
+
+/**
+ * Runs every hook of `plugin` over `documents` as the host would: by
+ * stage, then in declaration order (`before` and `after` are not
+ * consulted, and `assemble` hooks do not run), delivering each collection
+ * to its readers after its writers ran. Resolves to `{ documents,
+ * diagnostics, collections, events, entries(name) }`.
+ */
+async function run(plugin, documents, { project, site, settings, config, stash } = {}) {
+  const { result, events } = JSON.parse(
+    await native.run(plugin.native, bytesJson(documents), json(site), json(settings), json(config), json(project), stash),
+  )
+  return { ...result, events, entries: (name) => result.collections[name] ?? [] }
 }
 
 const parse = (plugin, source, text, opts) => call(plugin, 'parse', { source, text }, opts)
@@ -44,4 +71,4 @@ const render = (plugin, document, format = 'html', opts) => call(plugin, 'render
 const hookDocument = (plugin, hook, document, opts) => call(plugin, 'hook/document', { hook, document }, opts)
 const hookProject = (plugin, hook, opts) => call(plugin, 'hook/project', { hook }, opts)
 
-module.exports = { call, parse, render, hookDocument, hookProject }
+module.exports = { call, parse, render, hookDocument, hookProject, run }

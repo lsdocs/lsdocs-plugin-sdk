@@ -49,6 +49,14 @@ export type Node =
   | ({ type: 'caption' } & Parent)
   | ({ type: 'anchor'; id: string } & NodeBase)
   | ({ type: 'custom'; kind: string; attrs?: Record<string, unknown> } & Parent)
+  | ({
+      type: 'directive'
+      name: string
+      argument?: string
+      options?: Record<string, unknown>
+      content?: string
+    } & Parent)
+  | ({ type: 'role'; name: string; text: string } & Parent)
 
 /**
  * Where a cross-reference link points inside the site: a document (source
@@ -58,6 +66,8 @@ export interface LinkTarget {
   document?: string
   anchor?: string
   label?: string
+  /** An external URL the reference resolved to (e.g. through an inventory). */
+  url?: string
 }
 
 /** A parsed source document. */
@@ -109,11 +119,37 @@ export interface Context {
   progress(message: string, percentage?: number): void
   diagnostic(diagnostic: Diagnostic): void
   /**
-   * The value of an export the running hook declares in its `reads`, as
-   * delivered (for a per-document export, an object from document source to
-   * value). Throws if the hook does not declare it or it was not delivered.
+   * The entries of a collection the running hook (or the renderer)
+   * declares in its `reads`, in the host's order. Throws if it is not
+   * declared or was not delivered.
    */
-  export<T>(handle: Export<T>): T
+  entries<T>(handle: Collection<T> | string): Array<Entry<T>>
+  /**
+   * Whether no configured plugin reads a collection this plugin writes:
+   * the host drops its entries, so the work can be skipped.
+   */
+  isUnread(handle: Collection<any> | string): boolean
+  /** The plugin's stash: its directory for files it makes. */
+  readonly stash: Stash
+}
+
+/** An entry of a collection, stamped by the host. */
+export interface Entry<T = unknown> {
+  /** The plugin that wrote it. */
+  from: string
+  /** The document it was written for, if a document hook wrote it. */
+  source?: string
+  value: T
+}
+
+/** The plugin's directory for files it makes during the build. */
+export interface Stash {
+  /** The directory, or null if the session has none. */
+  readonly dir: string | null
+  /** Writes `data` to `path` (relative, inside the stash); returns the file content naming it. */
+  write(path: string, data: string | Uint8Array): FileContent
+  /** The bytes of a file entry's content. */
+  read(file: FileContent): Buffer
 }
 
 export interface ParseParams {
@@ -136,22 +172,23 @@ export interface RenderResult {
   output: string | Uint8Array
   extension?: string
   diagnostics?: Diagnostic[]
-  /** Data about the page, handed back in the `pages` export (cached with the page). */
-  data?: unknown
+  /** Values for the collections the renderer writes, by name. */
+  entries?: Record<string, unknown[]>
 }
-/** A page written by the render phase, as in the `pages` export. */
+/** A page written by the render phase, as in the `pages` collection. */
 export interface RenderedPage {
   source: string
   /** Output path, relative to the output directory. */
   path: string
-  metadata?: Record<string, unknown>
-  /** The `data` its render returned, if any. */
-  data?: unknown
+  metadata: Record<string, unknown>
 }
-/** A file no single page makes, to write, e.g. a sitemap. */
-export interface OutputFile {
+/** A file's content: bytes, or a file in the writer's stash. */
+export type FileContent = { bytes: Uint8Array | number[] } | { stash: string }
+/** A file to write into the site, as in the `files` collection. */
+export interface FileEntry {
+  /** Output path, relative to the output directory. */
   path: string
-  output: string | Uint8Array
+  content: FileContent
 }
 
 type MaybePromise<T> = T | Promise<T>
@@ -169,9 +206,20 @@ export interface PluginDefinition {
    * use `lsdocs/{name}/settings.toml`). Read when the session starts.
    */
   configFiles?: string[]
-  parse?: { extensions: string[]; handler: Handler<ParseParams, ParseResult | Document> }
+  parse?: {
+    extensions: string[]
+    /** The directives the format builds in, shaped like `DirectiveSyntax`. */
+    directives?: Array<{ name: string; [key: string]: unknown }>
+    /** The roles the format builds in, shaped like `RoleSyntax`. */
+    roles?: Array<{ name: string; [key: string]: unknown }>
+    handler: Handler<ParseParams, ParseResult | Document>
+  }
   render?: {
     formats: string[]
+    /** The collections it reads, complete before it renders (`ctx.entries`). */
+    reads?: readonly Collection<any>[]
+    /** The collections it adds entries to (a result's `entries`). */
+    writes?: readonly Collection<any>[]
     handler: Handler<RenderParams, RenderResult | string | Uint8Array>
   }
 }
@@ -179,25 +227,48 @@ export interface PluginDefinition {
 /** A piece of data a hook reads or writes, as declared to the host. */
 export type DataItem =
   | { node: string }
+  | { directive: string }
+  | { role: string }
   | { metadata: string }
-  | { export: string }
-  | { any: object }
+  | { collection: { name: string; shape: Shape } }
   | { documents: object }
+
+/**
+ * The shape of a collection's entries, as JSON: a named type, or a list,
+ * map, record (a field `{ optional: shape }` may be missing or null) or
+ * enum.
+ */
+export type Shape =
+  | 'string'
+  | 'integer'
+  | 'float'
+  | 'boolean'
+  | 'any'
+  | 'file'
+  | 'output-path'
+  | 'source'
+  | 'target'
+  | 'inline'
+  | 'blocks'
+  | { list: Shape }
+  | { map: Shape }
+  | { record: Record<string, Shape | { optional: Shape }> }
+  | { enum: string[] }
 
 /** A hook as the plugin declares it to the host. */
 export interface HookDeclaration {
   id: string
   scope: Scope
   stage: Stage
-  reads?: DataItem[]
-  writes?: DataItem[]
+  reads: DataItem[]
+  writes: DataItem[]
   before?: string[]
   after?: string[]
 }
 
 export interface Capabilities {
-  parse?: { extensions: string[] }
-  render?: { formats: string[] }
+  parse?: { extensions: string[]; builtins?: { directives?: unknown[]; roles?: unknown[] } }
+  render?: { formats: string[]; reads?: DataItem[]; writes?: DataItem[] }
   hooks?: HookDeclaration[]
   defines?: Defines
   max_concurrency?: number
@@ -225,13 +296,17 @@ export declare const Stage: {
 export interface NodeKind<K extends string = string> {
   readonly node: K
 }
+/** A directive's node, in a hook's `reads` or `writes`. */
+export interface DirectiveItem {
+  readonly directive: string
+}
+/** A role's node, in a hook's `reads` or `writes`. */
+export interface RoleItem {
+  readonly role: string
+}
 /** A metadata key in a hook's `reads` or `writes`. */
 export interface MetadataKey {
   readonly metadata: string
-}
-/** Anything, in a hook's `reads` or `writes`. */
-export interface AnyData {
-  readonly any: object
 }
 /** The set of documents itself, in a hook's `reads` or `writes`. */
 export interface DocumentsData {
@@ -239,14 +314,14 @@ export interface DocumentsData {
 }
 
 /**
- * A named export: what a hook writes for other hooks to read. A hook that
- * declares it in `reads` gets its value with `ctx.export(handle)`; `T` is
- * that value (for a per-document export, an object from document source to
- * value). Throws a `TypeError` if the name is malformed.
+ * A named collection: entries hooks write for others to read, each fitting
+ * `shape`. A hook that declares it in `reads` gets its entries with
+ * `ctx.entries(handle)`; `T` is an entry's value. Throws a `TypeError` if
+ * the name is malformed.
  */
-export declare class Export<T = unknown> {
-  constructor(name: string)
-  readonly export: string
+export declare class Collection<T = unknown> {
+  constructor(name: string, shape?: Shape)
+  readonly collection: { readonly name: string; readonly shape: Shape }
   /** Not present at run time: carries `T`. */
   readonly _type?: T
 }
@@ -256,9 +331,16 @@ export declare const Node: {
   readonly [K in NodeConstant]: NodeKind<Lowercase<K>>
 }
 export declare function custom(kind: string): NodeKind<`custom:${string}`>
+export declare function directive(name: string): DirectiveItem
+export declare function role(name: string): RoleItem
 export declare function metadata(key: string): MetadataKey
-export declare const ANY: AnyData
+/** Every node kind: as a write, the hook may change any node. */
+export declare const ALL_NODES: NodeKind<'*'>
 export declare const DOCUMENTS: DocumentsData
+/** The host's collection of rendered pages. */
+export declare const PAGES: Collection<RenderedPage>
+/** The host's collection of files to write into the site. */
+export declare const FILES: Collection<FileEntry>
 
 /** The core node kinds, upper-cased, as members of `Node`. */
 type NodeConstant =
@@ -295,7 +377,7 @@ type NodeConstant =
   | 'OBJECT_TARGET'
 
 /** Something a hook reads or writes. */
-export type Data = NodeKind | MetadataKey | Export<any> | AnyData | DocumentsData
+export type Data = NodeKind | DirectiveItem | RoleItem | MetadataKey | Collection<any> | DocumentsData
 
 /** What every hook result may carry besides its own fields. */
 interface HookExtras {
@@ -308,26 +390,25 @@ interface HookExtras {
 export interface InspectResult extends HookExtras {
   /** Metadata to set on the document; a `null` value removes the key. */
   metadata?: Record<string, unknown>
-  /** Values for the `Export`s it writes, by name. */
-  exports?: Record<string, unknown>
+  /** Values for the `Collection`s it writes, by name. */
+  entries?: Record<string, unknown[]>
   /** An inspect hook cannot change the tree: it returns no document, bare or under `document`. */
   document?: never
   children?: never
 }
 
-/** What a document hook that writes a node kind (or `ANY`) returns, besides a bare document. */
+/** What a document hook that writes a node kind returns, besides a bare document. */
 export interface RewriteResult extends HookExtras {
   document?: Document
-  exports?: Record<string, unknown>
+  entries?: Record<string, unknown[]>
 }
 
 /** What a project hook returns. */
 export interface ProjectResult extends HookExtras {
-  exports?: Record<string, unknown>
+  /** Values for the `Collection`s it writes (`FILES` for files), by name. */
+  entries?: Record<string, unknown[]>
   /** Documents it generates (it writes `DOCUMENTS`). */
   documents?: Document[]
-  /** Files it writes. */
-  files?: OutputFile[]
 }
 
 /** What a document hook receives. */
@@ -340,31 +421,34 @@ export interface HookProjectParams {
   hook: string
 }
 
-/** Whether `W` (a hook's `writes`) holds a node kind or `ANY`: it is then a rewrite hook. */
-type Rewrites<W extends readonly Data[]> = [Extract<W[number], NodeKind | AnyData>] extends [never] ? false : true
+/** Whether `W` (a hook's `writes`) holds a node kind: it is then a rewrite hook. */
+type Rewrites<W extends readonly Data[]> = [Extract<W[number], NodeKind | DirectiveItem | RoleItem>] extends [never]
+  ? false
+  : true
 
 interface HookSpecBase {
   /** Unique within the plugin. */
   id: string
   stage: Stage
-  /** What it reads; left out, anything. A document hook only gets documents containing a node kind it reads. */
-  reads?: readonly Data[]
+  /** What it reads (`[]` for nothing). A document hook only gets documents containing a node kind it reads. */
+  reads: readonly Data[]
   /** Hooks it must run before or after, as `"<plugin>/<id>"` or `"<plugin>/*"`. */
   before?: readonly string[]
   after?: readonly string[]
 }
 
 /**
- * A hook's declaration. For a document hook, leave `writes` out, or list a
- * node kind or `ANY`, to rewrite documents; list only metadata and exports
- * to inspect them.
+ * A hook's declaration. For a document hook, list a node kind in `writes`
+ * to rewrite documents; list only metadata and collections to inspect
+ * them.
  */
 export interface HookSpec<S extends Scope, W extends readonly Data[]> extends HookSpecBase {
   scope: S
-  writes?: W
+  /** What it writes (`[]` for nothing). */
+  writes: W
 }
 
-/** What a document hook's handler returns: a document (a rewrite hook) or `{ metadata, exports }`. */
+/** What a document hook's handler returns: a document (a rewrite hook) or `{ metadata, entries }`. */
 export type DocumentHookResult<W extends readonly Data[]> = Rewrites<W> extends true
   ? Document | RewriteResult | null | undefined | void
   : InspectResult | null | undefined | void
@@ -392,11 +476,11 @@ export declare class Plugin {
   readonly capabilities: Capabilities
   /**
    * Declares a hook. The handler's return type follows what the hook
-   * writes: a document hook that writes no node kind (nor `ANY`) returns
-   * `{ metadata?, exports? }`, one that does (or leaves `writes` out)
-   * returns a document. Throws a `TypeError` on a malformed declaration.
+   * writes: a document hook that writes no node kind returns
+   * `{ metadata?, entries? }`, one that does returns a document. Throws a
+   * `TypeError` on a malformed declaration (`reads` or `writes` missing).
    */
-  hook<S extends Scope, const W extends readonly Data[] = readonly [typeof ANY]>(
+  hook<S extends Scope, const W extends readonly Data[]>(
     spec: HookSpec<S, W>,
     handler: (
       params: S extends 'document' ? HookDocumentParams : HookProjectParams,

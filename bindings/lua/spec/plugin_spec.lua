@@ -59,9 +59,15 @@ local function doc(...)
   return { source = "a.txt", children = children }
 end
 
--- Adds the rewrite hook `t` (it declares no reads or writes) running `f`.
+-- Adds the rewrite hook `t` (it may change any node) running `f`.
 local function rewriting(plugin, f)
-  plugin:hook({ id = "t", scope = Scope.DOCUMENT, stage = Stage.DECORATE }, f)
+  plugin:hook({
+    id = "t",
+    scope = Scope.DOCUMENT,
+    stage = Stage.DECORATE,
+    reads = {},
+    writes = { lsdocs.ALL_NODES },
+  }, f)
   return plugin
 end
 
@@ -82,14 +88,15 @@ local function make_plugin()
     return { children = children }
   end)
 
-  local counts = lsdocs.Export("counts")
+  local counts = lsdocs.Collection("counts", { record = { n = "integer" } })
   plugin:hook({
     id = "count",
     scope = Scope.DOCUMENT,
     stage = Stage.STRUCTURE,
+    reads = {},
     writes = { counts },
   }, function(params)
-    return { exports = { counts = #params.document.children } }
+    return { entries = { counts = { { n = #params.document.children } } } }
   end)
 
   plugin:hook({
@@ -99,7 +106,7 @@ local function make_plugin()
     reads = { Node.TEXT, counts },
     writes = { Node.TEXT },
   }, function(params, ctx)
-    ctx:info("shouting with " .. ctx:export(counts)["a.txt"])
+    ctx:info("shouting with " .. ctx:entries(counts)[1].value.n)
     local d = params.document
     for _, node in ipairs(d.children) do
       node.value = node.value:upper()
@@ -163,13 +170,13 @@ end
 function tests.inspect_then_rewrite()
   local plugin = make_plugin()
   local counted = lsdocs.call(plugin, "hook/document", { hook = "count", document = doc("a", "b") })
-  same(counted, { exports = { counts = 2 } }, "counted")
+  same(counted, { entries = { counts = { { n = 2 } } } }, "counted")
 
   local result, events = lsdocs.call(
     plugin,
     "hook/document",
     { hook = "shout", document = doc("a", "b") },
-    { exports = { counts = { ["a.txt"] = 2 } } }
+    { collections = { counts = { { source = "a.txt", value = { n = 2 } } } } }
   )
   same(result.document.children, { text("A"), text("B") }, "children")
   same(result.diagnostics, { { severity = "hint", message = "shouted" } }, "diagnostics")
@@ -189,41 +196,170 @@ function tests.render_strings_and_bytes()
   same(result, { output = "hi\0\255", extension = "dat" }, "bin")
 end
 
-function tests.a_project_hook_returns_extra_files()
+-- A fresh directory for a stash (the specs run with the working directory
+-- at the crate).
+local function stash_dir(name)
+  local dir = "../../target/lsdocs-lua-stash-" .. name
+  os.execute('rm -rf "' .. dir .. '"')
+  return dir
+end
+
+function tests.a_project_hook_writes_files_from_pages()
   local plugin = make_plugin()
-  local pages_export = lsdocs.Export("pages")
   plugin:hook({
     id = "files",
     scope = Scope.PROJECT,
     stage = Stage.ASSEMBLE,
-    reads = { pages_export },
-    writes = {},
+    reads = { lsdocs.PAGES },
+    writes = { lsdocs.FILES },
   }, function(_, ctx)
     local paths = {}
-    for i, page in ipairs(ctx:export(pages_export)) do
-      paths[i] = page.path
+    for i, entry in ipairs(ctx:entries(lsdocs.PAGES)) do
+      paths[i] = entry.value.path
     end
+    -- File content is bytes, or a file in the stash.
     return {
-      files = {
-        { path = "index.txt", output = table.concat(paths, "\n") },
-        { path = "raw.bin", output = "\0\255" },
+      entries = {
+        files = {
+          {
+            path = "index.txt",
+            content = ctx.stash:write("lists/index.txt", table.concat(paths, "\n")),
+          },
+          { path = "raw.bin", content = { bytes = lsdocs.bytes("\0\255") } },
+        },
       },
     }
   end)
   same(hook_ids(plugin), { "count", "shout", "files" }, "files hook")
-  local pages = { { source = "a.txt", path = "a.txt" }, { source = "b.txt", path = "b.txt" } }
+  local pages = {}
+  for i, n in ipairs({ "a", "b" }) do
+    pages[i] = {
+      from = "lsdocs",
+      value = { source = n .. ".txt", path = n .. ".html", metadata = lsdocs.object() },
+    }
+  end
+  local stash = stash_dir("files")
   local result = lsdocs.call(
     plugin,
     "hook/project",
     { hook = "files" },
-    { exports = { pages = pages } }
+    { collections = { pages = pages }, stash = stash }
   )
   same(result, {
-    files = {
-      { path = "index.txt", output = "a.txt\nb.txt" },
-      { path = "raw.bin", output = "\0\255" },
+    entries = {
+      files = {
+        { path = "index.txt", content = { stash = "lists/index.txt" } },
+        { path = "raw.bin", content = { bytes = { 0, 255 } } },
+      },
     },
   }, "files")
+  local f = assert(io.open(stash .. "/lists/index.txt", "rb"))
+  same(f:read("a"), "a.html\nb.html", "stash file")
+  f:close()
+end
+
+function tests.stash_paths_stay_inside_and_is_unread_is_false_before_initialized()
+  local plugin = lsdocs.plugin("p")
+  local counts = lsdocs.Collection("counts", "integer")
+  local stash = stash_dir("inside")
+  plugin:hook({
+    id = "t",
+    scope = Scope.PROJECT,
+    stage = Stage.ASSEMBLE,
+    reads = {},
+    writes = { counts },
+  }, function(_, ctx)
+    same(ctx.stash.dir, stash, "dir")
+    same(ctx.stash:read(ctx.stash:write("a.txt", "x")), "x", "read back")
+    same(ctx:is_unread(counts), false, "is_unread")
+    same(ctx:is_unread("counts"), false, "is_unread by name")
+    ctx.stash:write("../escape.txt", "x")
+  end)
+  raises(function()
+    lsdocs.call(plugin, "hook/project", { hook = "t" }, { stash = stash })
+  end, "not a relative path inside the stash")
+end
+
+function tests.collections_round_trip_through_run()
+  local plugin = lsdocs.plugin("t", "0.1.0")
+  local shape = { record = { n = "integer" } }
+  plugin:hook({
+    id = "count",
+    scope = Scope.DOCUMENT,
+    stage = Stage.RESOLVE,
+    reads = {},
+    writes = { { collection = { name = "counts", shape = shape } } },
+  }, function(params)
+    return { entries = { counts = { { n = #params.document.children } } } }
+  end)
+  plugin:hook({
+    id = "sum",
+    scope = Scope.PROJECT,
+    stage = Stage.RESOLVE,
+    reads = { { collection = { name = "counts", shape = shape } } },
+    writes = {},
+  }, function(_, ctx)
+    local n = 0
+    for _, e in ipairs(ctx:entries("counts")) do
+      n = n + e.value.n
+    end
+    return { diagnostics = { { severity = "info", message = tostring(n) } } }
+  end)
+  local a = { source = "a.md", children = { text("x"), text("y") } }
+  local b = { source = "b.md", children = { text("x"), text("y"), text("z") } }
+  local run = lsdocs.run(plugin, { a, b })
+  same(run.diagnostics[#run.diagnostics].message, "5", "sum")
+  same(run.collections.counts[2], { from = "t", source = "b.md", value = { n = 3 } }, "entry")
+  same(run.documents[2].source, "b.md", "documents")
+end
+
+function tests.missing_reads_or_writes_is_an_error_naming_the_hook()
+  local plugin = lsdocs.plugin("p")
+  raises(function()
+    plugin:hook(
+      { id = "toc", scope = Scope.DOCUMENT, stage = Stage.DECORATE, reads = { Node.HEADING } },
+      function() end
+    )
+  end, "hook `toc` must declare `writes`")
+  raises(function()
+    plugin:hook(
+      { id = "toc", scope = Scope.DOCUMENT, stage = Stage.DECORATE, writes = {} },
+      function() end
+    )
+  end, "hook `toc` must declare `reads`")
+end
+
+function tests.renderers_read_and_write_collections()
+  local plugin = lsdocs.plugin("r")
+  local words = lsdocs.Collection("words", "integer")
+  plugin:render({ "txt" }, function(_, ctx)
+    local n = #ctx:entries(lsdocs.PAGES)
+    return { output = n .. " pages", entries = { words = { n } } }
+  end, { reads = { lsdocs.PAGES }, writes = { words } })
+  local render = plugin:capabilities().render
+  same(render.reads[1].collection.name, "pages", "reads")
+  same(render.writes, { words }, "writes")
+  local result = lsdocs.call(
+    plugin,
+    "render",
+    { document = doc(), format = "txt" },
+    { collections = { pages = {} } }
+  )
+  same(result, { output = "0 pages", extension = "txt", entries = { words = { 0 } } }, "render")
+  raises(function()
+    plugin:render({ "txt" }, function() end, { reads = { Node.TEXT } })
+  end, "collection")
+end
+
+function tests.parsers_declare_builtins()
+  local plugin = lsdocs.plugin("rst")
+  plugin:parse({ "rst" }, function()
+    return { children = {} }
+  end, { directives = { { name = "note", content = "blocks" } }, roles = { { name = "ref" } } })
+  same(plugin:capabilities().parse.builtins, {
+    directives = { { name = "note", content = "blocks" } },
+    roles = { { name = "ref" } },
+  }, "builtins")
 end
 
 function tests.context_settings_progress_and_diagnostics()
@@ -375,25 +511,44 @@ function tests.every_kind_of_data_and_ordering_is_declared()
     id = "all",
     scope = Scope.PROJECT,
     stage = Stage.ASSEMBLE,
-    reads = { lsdocs.custom("mermaid"), lsdocs.Export("pages"), lsdocs.ANY },
+    reads = {
+      lsdocs.custom("mermaid"),
+      lsdocs.directive("note"),
+      lsdocs.role("py:*"),
+      lsdocs.Collection("toc", { list = "string" }),
+      lsdocs.ALL_NODES,
+    },
     writes = { lsdocs.DOCUMENTS },
     before = { "q/*" },
     after = { "q/x" },
   }, function() end)
-  plugin:hook({ id = "open", scope = Scope.DOCUMENT, stage = Stage.STRUCTURE }, function() end)
+  plugin:hook(
+    { id = "open", scope = Scope.DOCUMENT, stage = Stage.STRUCTURE, reads = {}, writes = {} },
+    function() end
+  )
   local hooks = plugin:capabilities().hooks
-  -- `any` and `documents` are maps, though empty.
+  -- `documents` is a map, though empty.
   same(hooks[1], {
     id = "all",
     scope = "project",
     stage = "assemble",
-    reads = { { node = "custom:mermaid" }, { export = "pages" }, { any = {} } },
+    reads = {
+      { node = "custom:mermaid" },
+      { directive = "note" },
+      { role = "py:*" },
+      { collection = { name = "toc", shape = { list = "string" } } },
+      { node = "*" },
+    },
     writes = { { documents = {} } },
     before = { "q/*" },
     after = { "q/x" },
   }, "all")
-  -- Left out: reads and writes mean anything.
-  same(hooks[2], { id = "open", scope = "document", stage = "structure" }, "open")
+  -- Empty lists: it reads and writes nothing.
+  same(
+    hooks[2],
+    { id = "open", scope = "document", stage = "structure", reads = {}, writes = {} },
+    "open"
+  )
 end
 
 function tests.node_kinds_come_from_the_sdk()
@@ -407,43 +562,57 @@ function tests.bad_names_are_errors()
     lsdocs.metadata("")
   end, "not a valid metadata key")
   raises(function()
-    lsdocs.Export("a b")
-  end, "not a valid export name")
+    lsdocs.Collection("a b")
+  end, "not a valid collection name")
   raises(function()
     lsdocs.custom("")
   end, "not a valid node kind")
+  raises(function()
+    lsdocs.role("py*")
+  end, "not a valid role name")
   local plugin = lsdocs.plugin("p")
   raises(function()
+    plugin:hook({
+      id = "x",
+      scope = Scope.DOCUMENT,
+      stage = Stage.DECORATE,
+      reads = { "heading" },
+      writes = {},
+    }, function() end)
+  end, "reads is a list")
+  raises(function()
     plugin:hook(
-      { id = "x", scope = Scope.DOCUMENT, stage = Stage.DECORATE, reads = { "heading" } },
+      { id = "x", scope = "galaxy", stage = Stage.DECORATE, reads = {}, writes = {} },
       function() end
     )
-  end, "reads and writes are lists")
-  raises(function()
-    plugin:hook({ id = "x", scope = "galaxy", stage = Stage.DECORATE }, function() end)
-  end, "invalid hook")
+  end, "invalid declaration")
 end
 
-function tests.an_inspect_hook_returns_metadata_and_exports()
+function tests.an_inspect_hook_returns_metadata_and_entries()
   local plugin = lsdocs.plugin("p")
   plugin:hook({
     id = "toc",
     scope = Scope.DOCUMENT,
     stage = Stage.DECORATE,
-    writes = { lsdocs.metadata("toc"), lsdocs.metadata("old"), lsdocs.Export("headings") },
+    reads = {},
+    writes = {
+      lsdocs.metadata("toc"),
+      lsdocs.metadata("old"),
+      lsdocs.Collection("headings", "integer"),
+    },
   }, function(params)
     same(params.hook, "toc", "hook")
     local n = #params.document.children
     return {
       metadata = { toc = { n }, old = lsdocs.null },
-      exports = { headings = n },
+      entries = { headings = { n } },
       dependencies = { "x.txt" },
     }
   end)
   -- No node kind written, so it is an inspect hook.
   local result = lsdocs.call(plugin, "hook/document", { hook = "toc", document = doc("a", "b") })
   same(result.metadata, { toc = { 2 } }, "metadata (null reads back as nil)")
-  same(result.exports, { headings = 2 }, "exports")
+  same(result.entries, { headings = { 2 } }, "entries")
   same(result.dependencies, { "x.txt" }, "dependencies")
   same(result.document, nil, "document")
 end
@@ -454,6 +623,7 @@ function tests.an_inspect_hook_cannot_return_a_document()
     id = "toc",
     scope = Scope.DOCUMENT,
     stage = Stage.DECORATE,
+    reads = {},
     writes = { lsdocs.metadata("toc") },
   }, function(params)
     return params.document
@@ -469,6 +639,7 @@ function tests.undeclared_writes_are_errors()
     id = "toc",
     scope = Scope.DOCUMENT,
     stage = Stage.DECORATE,
+    reads = {},
     writes = { lsdocs.metadata("toc") },
   }, function()
     return { metadata = { other = 1 } }
@@ -476,6 +647,15 @@ function tests.undeclared_writes_are_errors()
   raises(function()
     lsdocs.call(plugin, "hook/document", { hook = "toc", document = doc("a") })
   end, "other")
+  plugin:hook(
+    { id = "more", scope = Scope.DOCUMENT, stage = Stage.DECORATE, reads = {}, writes = {} },
+    function()
+      return { entries = { undeclared = { 1 } } }
+    end
+  )
+  raises(function()
+    lsdocs.call(plugin, "hook/document", { hook = "more", document = doc("a") })
+  end, "undeclared")
 end
 
 function tests.a_rewrite_hook_returns_the_document()
@@ -484,6 +664,7 @@ function tests.a_rewrite_hook_returns_the_document()
     id = "shout",
     scope = Scope.DOCUMENT,
     stage = Stage.DECORATE,
+    reads = { Node.TEXT },
     writes = { Node.TEXT },
   }, function(params)
     for _, node in ipairs(params.document.children) do
@@ -491,8 +672,14 @@ function tests.a_rewrite_hook_returns_the_document()
     end
     return params.document
   end)
-  -- Without `writes` it is a rewrite hook too: anything may be written.
-  plugin:hook({ id = "any", scope = Scope.DOCUMENT, stage = Stage.DECORATE }, function(params)
+  -- Writing every node kind makes it a rewrite hook too.
+  plugin:hook({
+    id = "any",
+    scope = Scope.DOCUMENT,
+    stage = Stage.DECORATE,
+    reads = {},
+    writes = { lsdocs.ALL_NODES },
+  }, function(params)
     return { document = params.document }
   end)
   local result = lsdocs.call(plugin, "hook/document", { hook = "shout", document = doc("a") })
@@ -501,54 +688,54 @@ function tests.a_rewrite_hook_returns_the_document()
   same(result.document.children, { text("a") }, "any")
 end
 
-function tests.a_project_hook_reads_exports_through_the_context()
+function tests.a_project_hook_reads_entries_through_the_context()
   local plugin = lsdocs.plugin("p")
-  local headings = lsdocs.Export("headings")
+  local headings = lsdocs.Collection("headings", "integer")
   plugin:hook({
     id = "tree",
     scope = Scope.PROJECT,
     stage = Stage.RESOLVE,
     reads = { headings },
-    writes = { lsdocs.Export("tree") },
+    writes = { lsdocs.Collection("tree", { list = "string" }) },
   }, function(params, ctx)
     same(params, { hook = "tree" }, "params")
     local sources = {}
-    for source in pairs(ctx:export(headings)) do
-      sources[#sources + 1] = source
+    for i, entry in ipairs(ctx:entries(headings)) do
+      sources[i] = entry.source
     end
     table.sort(sources)
-    return { exports = { tree = sources } }
+    return { entries = { tree = { sources } } }
   end)
-  local result = lsdocs.call(
-    plugin,
-    "hook/project",
-    { hook = "tree" },
-    { exports = { headings = { ["b.txt"] = 1, ["a.txt"] = 2 } } }
-  )
-  same(result.exports, { tree = { "a.txt", "b.txt" } }, "exports")
+  local result = lsdocs.call(plugin, "hook/project", { hook = "tree" }, {
+    collections = {
+      headings = { { source = "b.txt", value = 1 }, { source = "a.txt", value = 2 } },
+    },
+  })
+  same(result.entries, { tree = { { "a.txt", "b.txt" } } }, "entries")
 end
 
-function tests.reading_an_undeclared_or_undelivered_export_fails()
+function tests.reading_an_undeclared_or_undelivered_collection_fails()
   local plugin = lsdocs.plugin("p")
   plugin:hook({
     id = "tree",
     scope = Scope.PROJECT,
     stage = Stage.RESOLVE,
+    reads = {},
     writes = {},
   }, function(_, ctx)
-    ctx:export(lsdocs.Export("headings"))
+    ctx:entries("headings")
   end)
   raises(function()
-    lsdocs.call(plugin, "hook/project", { hook = "tree" }, { exports = { headings = {} } })
+    lsdocs.call(plugin, "hook/project", { hook = "tree" }, { collections = { headings = {} } })
   end, "headings")
   plugin:hook({
     id = "late",
     scope = Scope.PROJECT,
     stage = Stage.RESOLVE,
-    reads = { lsdocs.Export("later") },
+    reads = { lsdocs.Collection("later") },
     writes = {},
   }, function(_, ctx)
-    ctx:export(lsdocs.Export("later"))
+    ctx:entries("later")
   end)
   raises(function()
     lsdocs.call(plugin, "hook/project", { hook = "late" })

@@ -16,10 +16,16 @@ export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-was
 export declare class NativePlugin {
   /** A plugin with no handlers yet; `max_concurrency` defaults to 1. */
   constructor(name: string, version: string, maxConcurrency?: number | undefined | null, configFiles?: Array<string> | undefined | null)
-  /** Sets the parser for files with these extensions. */
-  setParse(extensions: Array<string>, handler: (arg: string) => Promise<string>): void
-  /** Sets the renderer for these output formats. */
-  setRender(formats: Array<string>, handler: (arg: string) => Promise<string>): void
+  /**
+   * Sets the parser for files with these extensions; `builtins` is a
+   * `Builtins` as JSON (the directives and roles the format builds in).
+   */
+  setParse(extensions: Array<string>, handler: (arg: string) => Promise<string>, builtins?: string | undefined | null): void
+  /**
+   * Sets the renderer for these output formats; `reads` and `writes`
+   * are JSON lists of the collection items it reads and writes.
+   */
+  setRender(formats: Array<string>, handler: (arg: string) => Promise<string>, reads?: string | undefined | null, writes?: string | undefined | null): void
   /**
    * Declares a hook: `decl` is a `HookDecl` as JSON. Fails (as an
    * `InvalidArg` error) on a declaration the SDK rejects.
@@ -36,13 +42,16 @@ export declare class NativePlugin {
  * Arguments are JSON; resolves to JSON `{"result", "events"}`. For tests;
  * see `@lsdocs/plugin/testing`.
  */
-export declare function call(plugin: NativePlugin, method: string, params: string, site?: string | undefined | null, settings?: string | undefined | null, config?: string | undefined | null, project?: string | undefined | null, exports?: string | undefined | null): Promise<string>
+export declare function call(plugin: NativePlugin, method: string, params: string, site?: string | undefined | null, settings?: string | undefined | null, config?: string | undefined | null, project?: string | undefined | null, collections?: string | undefined | null, stash?: string | undefined | null): Promise<string>
 
 /**
- * Checks the name in a piece of data: `kind` is "node", "metadata" or
- * "export"; fails (as an `InvalidArg` error) if `name` is malformed.
+ * Checks a data item in wire form, as JSON (e.g. `{"node": "heading"}`);
+ * fails (as an `InvalidArg` error) if it is malformed.
  */
-export declare function checkData(kind: string, name: string): void
+export declare function checkData(item: string): void
+
+/** The shapes of the host's collections, as JSON: `{"pages", "files"}`. */
+export declare function hostShapes(): string
 
 /** The core node kinds, as the `type` strings of their nodes. */
 export declare function nodeKinds(): Array<string>
@@ -51,7 +60,28 @@ export declare function nodeKinds(): Array<string>
 export declare const PROTOCOL_VERSION: string
 
 /**
+ * Runs every hook of the plugin over `documents` (JSON) in-process, as
+ * the host would. Resolves to JSON `{"result", "events"}`, `result` being
+ * `{"documents", "diagnostics", "collections"}`. For tests; see
+ * `@lsdocs/plugin/testing`.
+ */
+export declare function run(plugin: NativePlugin, documents: string, site?: string | undefined | null, settings?: string | undefined | null, config?: string | undefined | null, project?: string | undefined | null, stash?: string | undefined | null): Promise<string>
+
+/**
  * Serves `plugin` over stdio (or `LSDOCS_PIPE`). Resolves when the host is
  * done with it.
  */
 export declare function serve(plugin: NativePlugin): Promise<undefined>
+
+/**
+ * The bytes of a file entry's content (`{"stash": path}` or `{"bytes":
+ * [...]}`, as JSON), a relative stash path read from `dir`.
+ */
+export declare function stashRead(dir: string | undefined | null, file: string): Buffer
+
+/**
+ * Writes `data` to `path` in the stash directory `dir` (`path` relative,
+ * `/`-separated, inside it) and returns the file content naming it, as
+ * JSON: `{"stash": path}`.
+ */
+export declare function stashWrite(dir: string, path: string, data: Buffer): string

@@ -8,10 +8,14 @@ diagnostics) as dicts with a ``kind`` key::
 
     result, events = testing.parse(plugin, "a.txt", "hello")
     assert result["document"]["children"][0]["value"] == "hello"
+
+:func:`run` runs every hook over a set of documents, delivering the
+collections between them as the host does.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import Any
 
 from . import Plugin, _native
@@ -28,7 +32,8 @@ def call(
     site: dict[str, Any] | None = None,
     settings: Any = None,
     config: dict[str, str] | None = None,
-    exports: dict[str, Any] | None = None,
+    collections: dict[str, list[dict[str, Any]]] | None = None,
+    stash: str | None = None,
 ) -> Result:
     """Calls ``method`` (``"parse"``, ``"render"``, ``"hook/document"``,
     ``"hook/project"`` or ``"initialize"``) with ``params``. ``settings`` are given to the
@@ -36,10 +41,13 @@ def call(
     ``config_files`` are read from ``config["dir"]`` (``config`` is
     ``ctx.config``: ``dir`` and ``name``). ``project`` and ``site`` are
     ``ctx.project`` (``root``, ``source_dir``, ``files``) and ``ctx.site``
-    (``title``, ``base_url``). ``exports`` maps export names to the values
-    the host delivers before a hook runs (``"hook/document"`` and
-    ``"hook/project"``)."""
-    return _native.call(plugin._native, method, params, site, settings, config, project, exports)
+    (``title``, ``base_url``). ``collections`` maps collection names to
+    the entries the host delivers before the call, each ``{"from",
+    "source", "value"}`` (``from`` defaults to ``"test"``). ``stash`` is
+    the session's stash directory (``ctx.stash``)."""
+    return _native.call(
+        plugin._native, method, params, site, settings, config, project, collections, stash
+    )
 
 
 def parse(plugin: Plugin, source: str, text: str, **kwargs: Any) -> Result:
@@ -55,13 +63,59 @@ def render(plugin: Plugin, document: dict[str, Any], format: str = "html", **kwa
 def hook_document(plugin: Plugin, hook: str, document: dict[str, Any], **kwargs: Any) -> Result:
     """Runs the document hook ``hook`` on ``document``. The result is the
     protocol's: ``document`` (if it changed the tree), ``metadata``,
-    ``exports``, ``diagnostics`` and ``dependencies``."""
+    ``entries``, ``diagnostics`` and ``dependencies``."""
     return call(plugin, "hook/document", {"hook": hook, "document": document}, **kwargs)
 
 
 def hook_project(plugin: Plugin, hook: str, **kwargs: Any) -> Result:
-    """Runs the project hook ``hook``. Give the exports it reads as
-    ``exports={name: value}``. The result is the protocol's: ``exports``,
-    ``documents``, ``files``, ``diagnostics`` and ``dependencies``. Each
-    file's ``output`` is returned as bytes."""
+    """Runs the project hook ``hook``. Give the collections it reads as
+    ``collections={name: [entry, ...]}``. The result is the protocol's:
+    ``entries``, ``documents``, ``diagnostics`` and ``dependencies``."""
     return call(plugin, "hook/project", {"hook": hook}, **kwargs)
+
+
+@dataclass
+class Run:
+    """What :func:`run` produced."""
+
+    documents: list[dict[str, Any]]
+    """The documents after every hook, generated ones included."""
+    diagnostics: list[dict[str, Any]]
+    """The diagnostics the hooks reported: document hooks' by document,
+    then project hooks'."""
+    collections: dict[str, list[dict[str, Any]]]
+    """The entries written to each collection, each ``{"from", "source",
+    "value"}``."""
+    events: list[dict[str, Any]] = field(default_factory=list)
+    """The events the handlers sent."""
+
+    def entries(self, name: str) -> list[dict[str, Any]]:
+        """The entries written to the collection ``name``."""
+        return self.collections.get(name, [])
+
+
+def run(
+    plugin: Plugin,
+    documents: list[dict[str, Any]],
+    *,
+    project: dict[str, Any] | None = None,
+    site: dict[str, Any] | None = None,
+    settings: Any = None,
+    config: dict[str, str] | None = None,
+    stash: str | None = None,
+) -> Run:
+    """Runs every hook of ``plugin`` over ``documents`` as the host would:
+    by stage, then in declaration order (``before`` and ``after`` are not
+    consulted, and ``assemble`` hooks do not run), delivering each
+    collection to its readers after its writers ran; a collection nobody
+    writes is delivered empty. Entries are not checked against shapes.
+    The other arguments are :func:`call`'s."""
+    result, events = _native.run(
+        plugin._native, documents, site, settings, config, project, stash
+    )
+    return Run(
+        documents=result["documents"],
+        diagnostics=result["diagnostics"],
+        collections=result["collections"],
+        events=events,
+    )

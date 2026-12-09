@@ -14,22 +14,28 @@ const {
   Stage,
   Node,
   metadata,
-  Export,
+  Collection,
   custom,
-  ANY,
+  directive,
+  role,
+  ALL_NODES,
   DOCUMENTS,
+  PAGES,
+  FILES,
 } = require('..')
 const testing = require('../testing')
 
 const text = (value) => ({ type: 'text', value })
 const doc = (...lines) => ({ source: 'a.txt', children: lines.map(text) })
 
-/** A plugin with one rewrite hook `t` (it declares no reads or writes). */
+/** A rewrite hook that may change any node, for tests about handlers. */
+const REWRITE = { reads: [], writes: [ALL_NODES] }
+/** A plugin with one rewrite hook `t`. */
 const rewriting = (definition, handler) =>
-  definePlugin(definition).hook({ id: 't', scope: Scope.DOCUMENT, stage: Stage.DECORATE }, handler)
+  definePlugin(definition).hook({ id: 't', scope: Scope.DOCUMENT, stage: Stage.DECORATE, ...REWRITE }, handler)
 
 function makePlugin() {
-  const counts = new Export('counts')
+  const counts = new Collection('counts', { record: { n: 'integer' } })
   return definePlugin({
     name: 'sample',
     version: '1.2.3',
@@ -50,8 +56,8 @@ function makePlugin() {
     },
   })
     .hook(
-      { id: 'count', scope: Scope.DOCUMENT, stage: Stage.STRUCTURE, writes: [counts] },
-      (params) => ({ exports: { counts: params.document.children.length } }),
+      { id: 'count', scope: Scope.DOCUMENT, stage: Stage.STRUCTURE, reads: [], writes: [counts] },
+      (params) => ({ entries: { counts: [{ n: params.document.children.length }] } }),
     )
     .hook(
       {
@@ -62,7 +68,7 @@ function makePlugin() {
         writes: [Node.TEXT],
       },
       async (params, ctx) => {
-        ctx.info(`shouting with ${JSON.stringify(ctx.export(counts))}`)
+        ctx.info(`shouting with ${JSON.stringify(ctx.entries(counts).map((e) => e.value.n))}`)
         await new Promise((resolve) => setTimeout(resolve, 5))
         for (const node of params.document.children) node.value = node.value.toUpperCase()
         return { document: params.document, diagnostics: [{ severity: 'hint', message: 'shouted' }] }
@@ -104,17 +110,17 @@ test('parse shorthand fills in the document', async () => {
 test('inspect then async rewrite', async () => {
   const plugin = makePlugin()
   const counted = await testing.hookDocument(plugin, 'count', doc('a', 'b'))
-  assert.deepEqual(counted.result, { exports: { counts: 2 } })
+  assert.deepEqual(counted.result, { entries: { counts: [{ n: 2 }] } })
 
   const { result, events } = await testing.hookDocument(plugin, 'shout', doc('a', 'b'), {
-    exports: { counts: { 'a.txt': 2 } },
+    collections: { counts: [{ source: 'a.txt', value: { n: 2 } }] },
   })
   assert.deepEqual(
     result.document.children.map((n) => n.value),
     ['A', 'B'],
   )
   assert.deepEqual(result.diagnostics, [{ severity: 'hint', message: 'shouted' }])
-  assert.deepEqual(events, [{ kind: 'log', level: 'info', message: 'shouting with {"a.txt":2}' }])
+  assert.deepEqual(events, [{ kind: 'log', level: 'info', message: 'shouting with [2]' }])
 })
 
 test('render strings and bytes', async () => {
@@ -125,36 +131,42 @@ test('render strings and bytes', async () => {
   assert.deepEqual(bin.result, { output: Buffer.from([104, 105, 0, 255]), extension: 'dat' })
 })
 
-test('a project hook returns extra files', async () => {
-  const pagesExport = new Export('pages')
+test('a project hook writes files from pages', async () => {
+  const stash = fs.mkdtempSync(path.join(os.tmpdir(), 'lsdocs-node-stash-'))
   const plugin = definePlugin({
     name: 'site',
     render: { formats: ['txt'], handler: () => 'page' },
   }).hook(
-    { id: 'files', scope: Scope.PROJECT, stage: Stage.ASSEMBLE, reads: [pagesExport], writes: [] },
+    { id: 'files', scope: Scope.PROJECT, stage: Stage.ASSEMBLE, reads: [PAGES], writes: [FILES] },
     async (_params, ctx) => {
-      const paths = ctx.export(pagesExport).map((page) => page.path)
-      // Outputs may be strings or bytes.
+      const paths = ctx.entries(PAGES).map((e) => e.value.path)
+      // File content is bytes, or a file in the stash.
       return {
-        files: [
-          { path: 'index.txt', output: paths.join('\n') },
-          { path: 'raw.bin', output: new Uint8Array([0, 255]) },
-        ],
+        entries: {
+          files: [
+            { path: 'index.txt', content: ctx.stash.write('lists/index.txt', paths.join('\n')) },
+            { path: 'raw.bin', content: { bytes: new Uint8Array([0, 255]) } },
+          ],
+        },
       }
     },
   )
   assert.ok(plugin.capabilities.hooks.some((h) => h.id === 'files'))
-  const pages = [
-    { source: 'a.txt', path: 'a.txt' },
-    { source: 'b.txt', path: 'b.txt' },
-  ]
-  const { result } = await testing.hookProject(plugin, 'files', { exports: { pages } })
+  const pages = ['a', 'b'].map((n) => ({
+    from: 'lsdocs',
+    value: { source: `${n}.txt`, path: `${n}.html`, metadata: {} },
+  }))
+  const { result } = await testing.hookProject(plugin, 'files', { collections: { pages }, stash })
   assert.deepEqual(result, {
-    files: [
-      { path: 'index.txt', output: Buffer.from('a.txt\nb.txt') },
-      { path: 'raw.bin', output: Buffer.from([0, 255]) },
-    ],
+    entries: {
+      files: [
+        { path: 'index.txt', content: { stash: 'lists/index.txt' } },
+        { path: 'raw.bin', content: { bytes: [0, 255] } },
+      ],
+    },
   })
+  assert.equal(fs.readFileSync(path.join(stash, 'lists', 'index.txt'), 'utf8'), 'a.html\nb.html')
+  fs.rmSync(stash, { recursive: true, force: true })
   for (const removed of ['read', 'transform', 'renderAll']) {
     assert.throws(() => definePlugin({ name: 'x', [removed]: () => null }), new RegExp(`${removed} was removed`))
   }
@@ -229,6 +241,113 @@ test('config files are read when the session starts', async () => {
 
 // ---- hooks ----
 
+test('collections round-trip through run', async () => {
+  const shape = { record: { n: 'integer' } }
+  const plugin = definePlugin({ name: 't', version: '0.1.0' })
+    .hook(
+      {
+        id: 'count',
+        scope: Scope.DOCUMENT,
+        stage: Stage.RESOLVE,
+        reads: [],
+        writes: [{ collection: { name: 'counts', shape } }],
+      },
+      (params) => ({ entries: { counts: [{ n: params.document.children.length }] } }),
+    )
+    .hook(
+      {
+        id: 'sum',
+        scope: Scope.PROJECT,
+        stage: Stage.RESOLVE,
+        reads: [{ collection: { name: 'counts', shape } }],
+        writes: [],
+      },
+      (_params, ctx) => {
+        const n = ctx.entries('counts').reduce((sum, e) => sum + e.value.n, 0)
+        return { diagnostics: [{ severity: 'info', message: String(n) }] }
+      },
+    )
+  const a = { source: 'a.md', children: [text('x'), text('y')] }
+  const b = { source: 'b.md', children: [text('x'), text('y'), text('z')] }
+  const run = await testing.run(plugin, [a, b])
+  assert.equal(run.diagnostics.at(-1).message, '5')
+  assert.deepEqual(run.entries('counts')[1], { from: 't', source: 'b.md', value: { n: 3 } })
+  assert.deepEqual(
+    run.documents.map((d) => d.source),
+    ['a.md', 'b.md'],
+  )
+})
+
+test('missing reads or writes is an error naming the hook', () => {
+  const plugin = definePlugin({ name: 'p' })
+  assert.throws(
+    () => plugin.hook({ id: 'toc', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [Node.HEADING] }, () => null),
+    /hook `toc` must declare `writes`/,
+  )
+  assert.throws(
+    () => plugin.hook({ id: 'toc', scope: Scope.DOCUMENT, stage: Stage.DECORATE, writes: [] }, () => null),
+    /hook `toc` must declare `reads`/,
+  )
+})
+
+test('stash paths stay inside, and isUnread is false before initialized', async () => {
+  const stash = fs.mkdtempSync(path.join(os.tmpdir(), 'lsdocs-node-stash-'))
+  const counts = new Collection('counts', 'integer')
+  const plugin = definePlugin({ name: 'p' }).hook(
+    { id: 't', scope: Scope.PROJECT, stage: Stage.ASSEMBLE, reads: [], writes: [counts] },
+    (_params, ctx) => {
+      assert.equal(ctx.stash.dir, stash)
+      assert.deepEqual([...ctx.stash.read(ctx.stash.write('a.txt', 'x'))], [120])
+      assert.equal(ctx.isUnread(counts), false)
+      assert.equal(ctx.isUnread('counts'), false)
+      ctx.stash.write('../escape.txt', 'x')
+    },
+  )
+  await assert.rejects(testing.hookProject(plugin, 't', { stash }), /not a relative path inside the stash/)
+  fs.rmSync(stash, { recursive: true, force: true })
+})
+
+test('renderers read and write collections', async () => {
+  const words = new Collection('words', 'integer')
+  const plugin = definePlugin({
+    name: 'r',
+    render: {
+      formats: ['txt'],
+      reads: [PAGES],
+      writes: [words],
+      handler: (_params, ctx) => {
+        const n = ctx.entries(PAGES).length
+        return { output: `${n} pages`, entries: { words: [n] } }
+      },
+    },
+  })
+  const { render } = plugin.capabilities
+  assert.deepEqual(render.reads, [{ ...PAGES }])
+  assert.deepEqual(render.writes, [{ ...words }])
+  const { result } = await testing.render(plugin, doc(), 'txt', { collections: { pages: [] } })
+  assert.deepEqual(result, { output: Buffer.from('0 pages'), extension: 'txt', entries: { words: [0] } })
+  assert.throws(
+    () => definePlugin({ name: 'r', render: { formats: ['txt'], reads: [Node.TEXT], handler: () => '' } }),
+    /collection/,
+  )
+})
+
+test('parsers declare their built-ins', () => {
+  const plugin = definePlugin({
+    name: 'rst',
+    parse: {
+      extensions: ['rst'],
+      directives: [{ name: 'note', content: 'blocks' }],
+      roles: [{ name: 'ref' }],
+      handler: () => ({ children: [] }),
+    },
+  })
+  assert.deepEqual(plugin.capabilities.parse.builtins, {
+    directives: [{ name: 'note', content: 'blocks' }],
+    roles: [{ name: 'ref' }],
+  })
+})
+
 test('a hook declaration is sent', () => {
   const plugin = definePlugin({ name: 'p', version: '0.1.0' })
   plugin.hook(
@@ -259,26 +378,26 @@ test('every kind of data and ordering is declared', () => {
       id: 'all',
       scope: Scope.PROJECT,
       stage: Stage.ASSEMBLE,
-      reads: [custom('mermaid'), new Export('pages'), ANY],
+      reads: [custom('mermaid'), directive('note'), role('py:*'), PAGES, { node: '*' }],
       writes: [DOCUMENTS],
       before: ['q/*'],
       after: ['q/x'],
     },
     () => null,
   )
-  plugin.hook({ id: 'open', scope: Scope.DOCUMENT, stage: Stage.STRUCTURE }, () => null)
+  plugin.hook({ id: 'open', scope: Scope.DOCUMENT, stage: Stage.STRUCTURE, reads: [], writes: [] }, () => null)
   const [all, open] = plugin.capabilities.hooks
   assert.deepEqual(all, {
     id: 'all',
     scope: 'project',
     stage: 'assemble',
-    reads: [{ node: 'custom:mermaid' }, { export: 'pages' }, { any: {} }],
+    reads: [{ node: 'custom:mermaid' }, { directive: 'note' }, { role: 'py:*' }, { ...PAGES }, { node: '*' }],
     writes: [{ documents: {} }],
     before: ['q/*'],
     after: ['q/x'],
   })
-  // Left out: reads and writes mean anything.
-  assert.deepEqual(open, { id: 'open', scope: 'document', stage: 'structure' })
+  // Empty lists: it reads and writes nothing.
+  assert.deepEqual(open, { id: 'open', scope: 'document', stage: 'structure', reads: [], writes: [] })
 })
 
 test('node kinds come from the SDK', () => {
@@ -289,36 +408,46 @@ test('node kinds come from the SDK', () => {
 
 test('bad names are type errors', () => {
   assert.throws(() => metadata(''), TypeError)
-  assert.throws(() => new Export('a b'), TypeError)
+  assert.throws(() => new Collection('a b'), TypeError)
   assert.throws(() => custom(''), TypeError)
+  assert.throws(() => role('py*'), TypeError)
+  assert.throws(() => directive(''), TypeError)
   const plugin = definePlugin({ name: 'p' })
   assert.throws(
-    () => plugin.hook({ id: 'x', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: ['heading'] }, () => null),
+    () =>
+      plugin.hook(
+        { id: 'x', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: ['heading'], writes: [] },
+        () => null,
+      ),
     TypeError,
   )
-  assert.throws(() => plugin.hook({ id: 'x', scope: 'galaxy', stage: Stage.DECORATE }, () => null), TypeError)
-  assert.throws(() => plugin.hook({ id: 'x', scope: Scope.DOCUMENT, stage: Stage.DECORATE }, 5), TypeError)
+  assert.throws(
+    () => plugin.hook({ id: 'x', scope: 'galaxy', stage: Stage.DECORATE, ...REWRITE }, () => null),
+    TypeError,
+  )
+  assert.throws(() => plugin.hook({ id: 'x', scope: Scope.DOCUMENT, stage: Stage.DECORATE, ...REWRITE }, 5), TypeError)
 })
 
-test('an inspect hook returns metadata and exports', async () => {
+test('an inspect hook returns metadata and entries', async () => {
   const plugin = definePlugin({ name: 'p' })
   plugin.hook(
     {
       id: 'toc',
       scope: Scope.DOCUMENT,
       stage: Stage.DECORATE,
-      writes: [metadata('toc'), metadata('old'), new Export('headings')],
+      reads: [],
+      writes: [metadata('toc'), metadata('old'), new Collection('headings', 'integer')],
     },
     (params) => {
       assert.equal(params.hook, 'toc')
       const n = params.document.children.length
-      return { metadata: { toc: [n], old: null }, exports: { headings: n }, dependencies: ['x.txt'] }
+      return { metadata: { toc: [n], old: null }, entries: { headings: [n] }, dependencies: ['x.txt'] }
     },
   )
   // No node kind written, so it is an inspect hook.
   const { result } = await testing.hookDocument(plugin, 'toc', doc('a', 'b'))
   assert.deepEqual(result.metadata, { toc: [2], old: null })
-  assert.deepEqual(result.exports, { headings: 2 })
+  assert.deepEqual(result.entries, { headings: [2] })
   assert.deepEqual(result.dependencies, ['x.txt'])
   assert.equal(result.document, undefined)
 })
@@ -326,7 +455,7 @@ test('an inspect hook returns metadata and exports', async () => {
 test('an inspect hook cannot return a document', async () => {
   const plugin = definePlugin({ name: 'p' })
   plugin.hook(
-    { id: 'toc', scope: Scope.DOCUMENT, stage: Stage.DECORATE, writes: [metadata('toc')] },
+    { id: 'toc', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [], writes: [metadata('toc')] },
     (params) => params.document,
   )
   await assert.rejects(testing.hookDocument(plugin, 'toc', doc('a')), /toc.*cannot return a document/)
@@ -335,23 +464,27 @@ test('an inspect hook cannot return a document', async () => {
 test('undeclared writes are errors', async () => {
   const plugin = definePlugin({ name: 'p' })
   plugin.hook(
-    { id: 'toc', scope: Scope.DOCUMENT, stage: Stage.DECORATE, writes: [metadata('toc')] },
+    { id: 'toc', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [], writes: [metadata('toc')] },
     () => ({ metadata: { other: 1 } }),
   )
   await assert.rejects(testing.hookDocument(plugin, 'toc', doc('a')), /other/)
+  plugin.hook({ id: 'more', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [], writes: [] }, () => ({
+    entries: { undeclared: [1] },
+  }))
+  await assert.rejects(testing.hookDocument(plugin, 'more', doc('a')), /undeclared/)
 })
 
 test('a rewrite hook returns the document', async () => {
   const plugin = definePlugin({ name: 'p' })
   plugin.hook(
-    { id: 'shout', scope: Scope.DOCUMENT, stage: Stage.DECORATE, writes: [Node.TEXT] },
+    { id: 'shout', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [Node.TEXT], writes: [Node.TEXT] },
     (params) => {
       for (const node of params.document.children) node.value = node.value.toUpperCase()
       return params.document
     },
   )
-  // Without `writes` it is a rewrite hook too: anything may be written.
-  plugin.hook({ id: 'any', scope: Scope.DOCUMENT, stage: Stage.DECORATE }, async (params) => ({
+  // Writing every node kind makes it a rewrite hook too.
+  plugin.hook({ id: 'any', scope: Scope.DOCUMENT, stage: Stage.DECORATE, ...REWRITE }, async (params) => ({
     document: params.document,
   }))
   const { result } = await testing.hookDocument(plugin, 'shout', doc('a'))
@@ -360,36 +493,40 @@ test('a rewrite hook returns the document', async () => {
   assert.deepEqual(again.result.document.children, [text('a')])
 })
 
-test('a project hook reads exports through the context', async () => {
+test('a project hook reads entries through the context', async () => {
   const plugin = definePlugin({ name: 'p' })
-  const headings = new Export('headings')
+  const headings = new Collection('headings', 'integer')
   plugin.hook(
     {
       id: 'tree',
       scope: Scope.PROJECT,
       stage: Stage.RESOLVE,
       reads: [headings],
-      writes: [new Export('tree')],
+      writes: [new Collection('tree', { list: 'string' })],
     },
     (params, ctx) => {
       assert.deepEqual(params, { hook: 'tree' })
-      return { exports: { tree: Object.keys(ctx.export(headings)).sort() } }
+      return { entries: { tree: [ctx.entries(headings).map((e) => e.source).sort()] } }
     },
   )
-  const { result } = await testing.hookProject(plugin, 'tree', { exports: { headings: { 'b.txt': 1, 'a.txt': 2 } } })
-  assert.deepEqual(result.exports, { tree: ['a.txt', 'b.txt'] })
+  const headingEntries = [
+    { source: 'b.txt', value: 1 },
+    { source: 'a.txt', value: 2 },
+  ]
+  const { result } = await testing.hookProject(plugin, 'tree', { collections: { headings: headingEntries } })
+  assert.deepEqual(result.entries, { tree: [['a.txt', 'b.txt']] })
 })
 
-test('reading an undeclared or undelivered export fails', async () => {
+test('reading an undeclared or undelivered collection fails', async () => {
   const plugin = definePlugin({ name: 'p' })
-  plugin.hook({ id: 'tree', scope: Scope.PROJECT, stage: Stage.RESOLVE, writes: [] }, (_p, ctx) => {
-    ctx.export(new Export('headings'))
+  plugin.hook({ id: 'tree', scope: Scope.PROJECT, stage: Stage.RESOLVE, reads: [], writes: [] }, (_p, ctx) => {
+    ctx.entries('headings')
   })
-  await assert.rejects(testing.hookProject(plugin, 'tree', { exports: { headings: {} } }), /headings/)
+  await assert.rejects(testing.hookProject(plugin, 'tree', { collections: { headings: [] } }), /headings/)
   plugin.hook(
-    { id: 'late', scope: Scope.PROJECT, stage: Stage.RESOLVE, reads: [new Export('later')], writes: [] },
+    { id: 'late', scope: Scope.PROJECT, stage: Stage.RESOLVE, reads: [new Collection('later')], writes: [] },
     (_p, ctx) => {
-      ctx.export(new Export('later'))
+      ctx.entries('later')
     },
   )
   await assert.rejects(testing.hookProject(plugin, 'late'), /later.*not been delivered/)

@@ -8,7 +8,7 @@ const { definePlugin, Node, Scope, Stage } = require('@lsdocs/plugin')
 const plugin = definePlugin({ name: 'shout', version: '0.1.0' })
 
 plugin.hook(
-  { id: 'shout', scope: Scope.DOCUMENT, stage: Stage.DECORATE, writes: [Node.TEXT] },
+  { id: 'shout', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [Node.TEXT], writes: [Node.TEXT] },
   (params) => {
     for (const node of params.document.children) {
       if (node.type === 'text') node.value = node.value.toUpperCase()
@@ -29,20 +29,31 @@ runtime = "node"
 entry = "shout.js"
 ```
 
-A hook declares what it reads and writes (`Node` kinds, `custom(kind)`,
-`metadata(key)`, `new Export(name)`, `DOCUMENTS`, `ANY`); leaving `reads` or
-`writes` out means anything, except that a hook writes only the exports it
-names (`ANY` does not cover exports). A document hook that writes no node kind returns
-`{ metadata, exports }` (returning a document is an error, and a type error
-in TypeScript); one that writes a node kind, `ANY` or nothing declared
-returns the document; a project hook returns `{ exports, documents, files }`.
-`ctx.export(handle)` reads an export the hook declares in `reads`;
-`plugin.defines({ nodes, directives, roles })` declares definitions. Bad
-names throw `TypeError`.
+A hook declares what it reads and writes, always (`[]` for nothing): `Node`
+kinds, `custom(kind)`, `directive(name)`, `role(name)` (`role('py:*')` for a
+domain), `metadata(key)`, `new Collection(name, shape)`, `ALL_NODES` and
+`DOCUMENTS`; data items as plain objects (`{ node: 'heading' }`) work too.
+A document hook that writes no node kind returns `{ metadata, entries }`
+(returning a document is an error, and a type error in TypeScript); one
+that writes a node kind returns the document; a project hook returns
+`{ entries, documents }`. `entries` maps each collection the hook writes
+to a list of values; `ctx.entries(handle)` reads one it declares in
+`reads` (`{ from, source, value }` each, stamped by the host), and
+`ctx.isUnread(handle)` says whether nobody reads one it writes. Files go
+into the site as entries of `FILES` (`{ path, content }`, `content` being
+`{ bytes }` or what `ctx.stash.write(path, data)` returns); rendered pages
+arrive in `PAGES`. A renderer declares the collections it reads and writes
+(`render: { formats, reads, writes, handler }`), a parser the directives
+and roles its format builds in (`parse: { extensions, directives, roles,
+handler }`). `plugin.defines({ nodes, directives, roles })` declares
+definitions. Bad names, and a hook without `reads` or `writes`, throw
+`TypeError`.
 
 Handlers may be `async`. Types for params, results and document nodes are in
 `index.d.ts`. `@lsdocs/plugin/testing` runs handlers in-process for unit
-tests. `examples/transform-toc.js` is a full plugin: a port of the
+tests (`collections` and `stash` in the options deliver entries and set the
+stash), and `testing.run(plugin, documents)` runs every hook, delivering
+collections between them. `examples/transform-toc.js` is a full plugin: a port of the
 first-party table-of-contents transformer, type-checked against the types.
 
 Context events (`ctx.log`, `ctx.progress`, `ctx.diagnostic`) reach the host
