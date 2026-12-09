@@ -7,32 +7,40 @@
 //!
 //! | Builder | Handler | Answers with |
 //! |---|---|---|
-//! | [`Hook::document`] writing no node kind: [`Hook<Inspect>`] | [`InspectDocument`] | a metadata patch and export values |
-//! | [`Hook::document`] after `writes_nodes` / `writes_custom` / `writes_any`: [`Hook<Rewrite>`] | [`RewriteDocument`] | the changed document |
-//! | [`Hook::project`]: [`Hook<Project>`] | [`RunProject`] | exports, documents, files |
+//! | [`Hook::document`] writing no node kind: [`Hook<Inspect>`] | [`InspectDocument`] | a metadata patch and collection entries |
+//! | [`Hook::document`] after `writes_nodes` / `writes_custom` / `writes_directive` / `writes_role` / `writes_all_nodes`: [`Hook<Rewrite>`] | [`RewriteDocument`] | the changed document |
+//! | [`Hook::project`]: [`Hook<Project>`] | [`RunProject`] | collection entries, documents |
 //!
-//! Exports are typed handles, local to a plugin: [`PerDocument<T>`] for
-//! one value per document (read back as a map from document source to
-//! value), [`Whole<T>`] for one value written by a project hook. Another
-//! plugin reading the same export declares its own handle, with its own
-//! type, under the same name.
+//! Plugins share data through **collections**: named lists of entries that
+//! any hook may add to and any hook may read. A [`Collection<T>`] is a
+//! typed handle, local to a plugin; `T` derives
+//! [`Shape`](crate::Shape), and the hook's declaration carries that shape.
+//! Another plugin reading the same collection declares its own handle,
+//! with its own type, under the same name: the host checks the writer's
+//! shape provides the reader's, and gives each reader its own fields.
 //!
 //! ```
 //! use lsdocs_plugin_sdk::hooks::{
-//!     DocumentOutput, Hook, InspectDocument, PerDocument, ProjectOutput, RunProject, Whole,
+//!     Collection, DocumentOutput, Hook, InspectDocument, ProjectOutput, RunProject,
 //! };
 //! use lsdocs_plugin_sdk::doctree::Document;
 //! use lsdocs_plugin_sdk::protocol::Stage;
-//! use lsdocs_plugin_sdk::{Context, Kind, Plugin, PluginResult};
+//! use lsdocs_plugin_sdk::{Context, Kind, Plugin, PluginResult, Shape};
+//! use serde::{Deserialize, Serialize};
 //!
-//! const NAV_ENTRIES: PerDocument<String> = PerDocument::new("nav-entries");
-//! const NAV_TREE: Whole<Vec<String>> = Whole::new("nav-tree");
+//! #[derive(Serialize, Deserialize, Shape)]
+//! struct NavEntry {
+//!     title: String,
+//! }
+//!
+//! const NAV_ENTRIES: Collection<NavEntry> = Collection::new("nav-entries");
+//! const NAV_TREE: Collection<Vec<String>> = Collection::new("nav-tree");
 //!
 //! struct Entries;
 //!
 //! impl InspectDocument for Entries {
 //!     async fn run(&self, doc: &Document, out: &mut DocumentOutput, _ctx: &Context) -> PluginResult<()> {
-//!         out.export(&NAV_ENTRIES, doc.title().unwrap_or_default())
+//!         out.add(&NAV_ENTRIES, NavEntry { title: doc.title().unwrap_or_default() })
 //!     }
 //! }
 //!
@@ -40,8 +48,8 @@
 //!
 //! impl RunProject for Tree {
 //!     async fn run(&self, out: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
-//!         let entries = ctx.read(&NAV_ENTRIES)?;
-//!         out.export(&NAV_TREE, entries.values().cloned().collect())
+//!         let entries = ctx.entries(&NAV_ENTRIES)?;
+//!         out.add(&NAV_TREE, entries.iter().map(|e| e.value.title.clone()).collect())
 //!     }
 //! }
 //!
@@ -49,7 +57,8 @@
 //!
 //! impl InspectDocument for Apply {
 //!     async fn run(&self, _doc: &Document, out: &mut DocumentOutput, ctx: &Context) -> PluginResult<()> {
-//!         out.set_metadata("nav", &*ctx.read(&NAV_TREE)?)
+//!         let tree = ctx.entries(&NAV_TREE)?;
+//!         out.set_metadata("nav", tree.first().map(|e| &e.value))
 //!     }
 //! }
 //!
@@ -58,18 +67,18 @@
 //!         Hook::document("entries", Stage::Decorate)
 //!             .reads_nodes([Kind::Section])
 //!             .reads_metadata(&["title"])
-//!             .writes_export(&NAV_ENTRIES),
+//!             .writes(&NAV_ENTRIES),
 //!         Entries,
 //!     )
 //!     .hook(
 //!         Hook::project("tree", Stage::Decorate)
-//!             .reads_export(&NAV_ENTRIES)
-//!             .writes_export(&NAV_TREE),
+//!             .reads(&NAV_ENTRIES)
+//!             .writes(&NAV_TREE),
 //!         Tree,
 //!     )
 //!     .hook(
 //!         Hook::document("apply", Stage::Decorate)
-//!             .reads_export(&NAV_TREE)
+//!             .reads(&NAV_TREE)
 //!             .writes_metadata(&["nav"]),
 //!         Apply,
 //!     );
@@ -97,27 +106,26 @@
 //! let _ = Plugin::new("shout", "1.0.0").hook(Hook::document("shout", Stage::Decorate), Shout);
 //! ```
 //!
-//! and a document hook exports one value per document, never a whole
-//! export:
+//! and an entry must have the collection's type:
 //!
 //! ```compile_fail
-//! use lsdocs_plugin_sdk::hooks::{DocumentOutput, InspectDocument, Whole};
+//! use lsdocs_plugin_sdk::hooks::{Collection, DocumentOutput, InspectDocument};
 //! use lsdocs_plugin_sdk::doctree::Document;
 //! use lsdocs_plugin_sdk::{Context, PluginResult};
 //!
-//! const NAV_TREE: Whole<Vec<String>> = Whole::new("nav-tree");
+//! const COUNTS: Collection<u32> = Collection::new("counts");
 //!
-//! struct Entries;
+//! struct Count;
 //!
-//! impl InspectDocument for Entries {
+//! impl InspectDocument for Count {
 //!     async fn run(&self, _doc: &Document, out: &mut DocumentOutput, _ctx: &Context) -> PluginResult<()> {
-//!         out.export(&NAV_TREE, vec![])
+//!         out.add(&COUNTS, "many")
 //!     }
 //! }
 //! ```
 
 use std::any::{Any, TypeId};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::marker::PhantomData;
@@ -125,12 +133,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use lsdocs_protocol::doctree::{Document, Metadata, Value};
 use lsdocs_protocol::{
-    Data, Diagnostic, Empty, HookDecl, HookDocumentResult, HookProjectResult, OutputFile, Scope,
-    Stage,
+    CollectionItem, Data, Diagnostic, Empty, Entries, Entry, FileEntry, HookDecl,
+    HookDocumentResult, HookProjectResult, RenderResult, RenderedPage, Scope, Stage,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::shape::Shaped;
 use crate::{BoxFuture, Context, PluginError, PluginResult};
 
 /// A core node kind of the document tree.
@@ -138,7 +147,8 @@ use crate::{BoxFuture, Context, PluginError, PluginResult};
 /// Declarations name kinds with this instead of strings, so a typo is a
 /// compile error. [`Kind::name`] is the `type` string of the kind's nodes
 /// (and [`lsdocs_protocol::doctree::Node::kind`]). Plugin-defined
-/// (`custom:<kind>`) nodes are not covered.
+/// (`custom:<kind>`) nodes, directives and roles are named by name
+/// instead (`reads_custom`, `reads_directive`, `reads_role`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Kind {
@@ -287,157 +297,166 @@ impl fmt::Display for Kind {
 }
 
 // ---------------------------------------------------------------------------
-// Export handles
+// Collections
 // ---------------------------------------------------------------------------
 
-/// An export written by document hooks: one `T` per document. Readers get
-/// a map from each document's source to its value.
+/// A typed handle for the collection `name`, whose entries are `T`s.
 ///
-/// The name is checked when the session starts ([`crate::Plugin::setup`]).
-pub struct PerDocument<T> {
+/// `T` implements [`Shaped`] (derive it with [`Shape`](crate::Shape)): a
+/// hook that [`reads`](Hook::reads) or [`writes`](Hook::writes) the
+/// collection declares `T`'s shape with it. The name is checked when the
+/// session starts ([`crate::Plugin::setup`]).
+pub struct Collection<T> {
     name: &'static str,
     _type: PhantomData<fn() -> T>,
 }
 
-/// An export written by one project hook: one `T` for the project.
-///
-/// The name is checked when the session starts ([`crate::Plugin::setup`]).
-pub struct Whole<T> {
-    name: &'static str,
-    _type: PhantomData<fn() -> T>,
-}
-
-macro_rules! handle_impls {
-    ($handle:ident) => {
-        impl<T> $handle<T> {
-            /// A handle for the export `name`: non-empty, ASCII letters,
-            /// digits, `-`, `_` and `.`.
-            pub const fn new(name: &'static str) -> Self {
-                Self {
-                    name,
-                    _type: PhantomData,
-                }
-            }
-
-            /// The export's name.
-            pub const fn name(&self) -> &'static str {
-                self.name
-            }
+impl<T> Collection<T> {
+    /// A handle for the collection `name`: non-empty, ASCII letters,
+    /// digits, `-`, `_` and `.`.
+    pub const fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            _type: PhantomData,
         }
+    }
 
-        impl<T> Clone for $handle<T> {
-            fn clone(&self) -> Self {
-                *self
-            }
-        }
-
-        impl<T> Copy for $handle<T> {}
-
-        impl<T> fmt::Debug for $handle<T> {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.debug_tuple(stringify!($handle))
-                    .field(&self.name)
-                    .finish()
-            }
-        }
-    };
-}
-
-handle_impls!(PerDocument);
-handle_impls!(Whole);
-
-mod sealed {
-    pub trait Sealed {}
-    impl<T> Sealed for super::PerDocument<T> {}
-    impl<T> Sealed for super::Whole<T> {}
-}
-
-/// A typed export handle: [`PerDocument`] or [`Whole`].
-pub trait ExportHandle: sealed::Sealed {
-    /// What a reader gets: `T` for a [`Whole<T>`], a map from document
-    /// source to `T` for a [`PerDocument<T>`].
-    type Value: Send + Sync + 'static;
-
-    /// The export's name.
-    fn export_name(&self) -> &'static str;
-
-    /// Decodes the delivered value.
-    fn decode(&self, value: &Value) -> PluginResult<Self::Value>;
-}
-
-fn decode_as<T: DeserializeOwned>(name: &str, value: &Value) -> PluginResult<T> {
-    T::deserialize(value)
-        .map_err(|e| PluginError::new(format!("cannot decode the export `{name}`: {e}")))
-}
-
-impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> ExportHandle for PerDocument<T> {
-    type Value = BTreeMap<String, T>;
-
-    fn export_name(&self) -> &'static str {
+    /// The collection's name.
+    pub const fn name(&self) -> &'static str {
         self.name
     }
+}
 
-    fn decode(&self, value: &Value) -> PluginResult<Self::Value> {
-        decode_as(self.name, value)
+impl<T: Shaped> Collection<T> {
+    /// The data item naming this collection with `T`'s shape, for
+    /// [`crate::Renderer::reads`] and [`crate::Renderer::writes`] (hooks
+    /// use [`Hook::reads`] and [`Hook::writes`]).
+    pub fn data(&self) -> Data {
+        Data::Collection(CollectionItem {
+            name: self.name.into(),
+            shape: T::shape(),
+        })
     }
 }
 
-impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> ExportHandle for Whole<T> {
-    type Value = T;
-
-    fn export_name(&self) -> &'static str {
-        self.name
-    }
-
-    fn decode(&self, value: &Value) -> PluginResult<Self::Value> {
-        decode_as(self.name, value)
+impl<T> Clone for Collection<T> {
+    fn clone(&self) -> Self {
+        *self
     }
 }
 
-/// Export values delivered to one plugin (by `export` requests, or by its
-/// own hooks in [`crate::testing::run_hooks`]), shared by its contexts.
+impl<T> Copy for Collection<T> {}
+
+impl<T> fmt::Debug for Collection<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Collection").field(&self.name).finish()
+    }
+}
+
+/// The host's `pages` collection: one entry per rendered page, read by
+/// [`Stage::Assemble`] hooks.
+pub const PAGES: Collection<RenderedPage> = Collection::new(lsdocs_protocol::PAGES);
+
+/// The host's `files` collection: files the host writes to the output at
+/// the end of the build. Any hook or renderer may write it; write a file
+/// to the stash with [`crate::Stash::write`] first, or give its bytes.
+pub const FILES: Collection<FileEntry> = Collection::new(lsdocs_protocol::FILES);
+
+/// An entry of a collection as a reader gets it: the value, the plugin
+/// that wrote it and, for a document hook or a renderer, the document it
+/// was called on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntryOf<T> {
+    /// The writing plugin's name.
+    pub from: String,
+    /// The document the writer was called on, if it was a document hook
+    /// or a renderer.
+    pub source: Option<String>,
+    /// The entry.
+    pub value: T,
+}
+
+/// Collections delivered to one plugin (by `collection` requests, or by
+/// its own hooks in [`crate::testing::run`]), shared by its contexts.
 #[derive(Default)]
-pub(crate) struct Exports {
-    values: Mutex<HashMap<String, Arc<Value>>>,
+pub(crate) struct Collections {
+    entries: Mutex<HashMap<String, Arc<Vec<Entry>>>>,
     decoded: Mutex<HashMap<(String, TypeId), Arc<dyn Any + Send + Sync>>>,
 }
 
-impl Exports {
-    /// Keeps `value` as the export `name`, replacing what was there.
-    pub(crate) fn deliver(&self, name: String, value: Value) {
+impl Collections {
+    /// Keeps `entries` as the collection `name`, replacing what was there.
+    pub(crate) fn deliver(&self, name: String, entries: Vec<Entry>) {
         let mut decoded = self.decoded.lock().unwrap_or_else(PoisonError::into_inner);
         decoded.retain(|(n, _), _| *n != name);
-        self.values
+        self.entries
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(name, Arc::new(value));
+            .insert(name, Arc::new(entries));
     }
 
-    /// The export `name` as delivered.
-    pub(crate) fn raw(&self, name: &str) -> Option<Arc<Value>> {
-        self.values
+    /// The collection `name` as delivered.
+    pub(crate) fn raw(&self, name: &str) -> Option<Arc<Vec<Entry>>> {
+        self.entries
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(name)
             .cloned()
     }
 
-    /// The export `handle` names, decoded once per type.
-    pub(crate) fn read<H: ExportHandle>(&self, handle: &H) -> PluginResult<Arc<H::Value>> {
-        let name = handle.export_name();
-        let key = (name.to_owned(), TypeId::of::<H::Value>());
+    /// The collection `c` names, decoded once per type.
+    pub(crate) fn read<T: DeserializeOwned + Send + Sync + 'static>(
+        &self,
+        c: &Collection<T>,
+    ) -> PluginResult<Arc<Vec<EntryOf<T>>>> {
+        let name = c.name;
+        let key = (name.to_owned(), TypeId::of::<T>());
         let mut decoded = self.decoded.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(value) = decoded.get(&key) {
             return Arc::clone(value)
-                .downcast::<H::Value>()
-                .map_err(|_| PluginError::new(format!("the export `{name}` has another type")));
+                .downcast::<Vec<EntryOf<T>>>()
+                .map_err(|_| {
+                    PluginError::new(format!("the collection `{name}` has another type"))
+                });
         }
         let raw = self.raw(name).ok_or_else(|| {
-            PluginError::new(format!("the export `{name}` has not been delivered"))
+            PluginError::new(format!("the collection `{name}` has not been delivered"))
         })?;
-        let value = Arc::new(handle.decode(&raw)?);
+        let entries = raw
+            .iter()
+            .map(|e| {
+                Ok(EntryOf {
+                    from: e.from.clone(),
+                    source: e.source.clone(),
+                    value: T::deserialize(&e.value).map_err(|err| {
+                        PluginError::new(format!(
+                            "cannot decode an entry of the collection `{name}` from {}: {err}",
+                            e.from
+                        ))
+                    })?,
+                })
+            })
+            .collect::<PluginResult<Vec<_>>>()?;
+        let value = Arc::new(entries);
         decoded.insert(key, value.clone());
         Ok(value)
+    }
+}
+
+/// Adds an entry to a [`RenderResult`], for a renderer that writes a
+/// collection ([`crate::Renderer::writes`]).
+pub trait RenderResultExt {
+    /// Adds `value` to the collection `c`.
+    fn add<T: Serialize>(&mut self, c: &Collection<T>, value: T) -> PluginResult<()>;
+}
+
+impl RenderResultExt for RenderResult {
+    fn add<T: Serialize>(&mut self, c: &Collection<T>, value: T) -> PluginResult<()> {
+        self.entries
+            .entry(c.name.into())
+            .or_default()
+            .push(serde_json::to_value(value)?);
+        Ok(())
     }
 }
 
@@ -446,12 +465,13 @@ impl Exports {
 // ---------------------------------------------------------------------------
 
 /// [`Hook`] state: a document hook that writes no node kind. Its handler
-/// is an [`InspectDocument`], which answers with metadata and exports.
+/// is an [`InspectDocument`], which answers with metadata and entries.
 #[derive(Debug)]
 pub enum Inspect {}
 
-/// [`Hook`] state: a document hook that writes node kinds (or anything).
-/// Its handler is a [`RewriteDocument`], which answers with the document.
+/// [`Hook`] state: a document hook that writes node kinds, directives or
+/// roles. Its handler is a [`RewriteDocument`], which answers with the
+/// document.
 #[derive(Debug)]
 pub enum Rewrite {}
 
@@ -463,9 +483,8 @@ pub enum Project {}
 /// [`Project`]) says what the hook may change, and so which handler it
 /// takes in [`crate::Plugin::hook`].
 ///
-/// A hook that calls no `reads_*` method reads anything (`reads` is
-/// omitted); one that calls no `writes_*` method writes anything, except a
-/// [`Hook<Inspect>`], which then writes nothing.
+/// A hook reads and writes only what its `reads_*` and `writes_*` calls
+/// name: a hook that calls none reads or writes nothing.
 pub struct Hook<S> {
     decl: HookDecl,
     _state: PhantomData<fn() -> S>,
@@ -491,13 +510,8 @@ fn custom(kind: &str) -> Data {
 }
 
 impl Hook<Inspect> {
-    /// A hook run once per document, in `stage`. `id` is unique within the
-    /// plugin.
-    pub fn document(id: &str, stage: Stage) -> Self {
-        Hook::new(id, Scope::Document, stage, Some(Vec::new()))
-    }
-
-    /// Writes these node kinds: the handler rewrites the document.
+    /// Writes (changes or produces) these node kinds: the handler
+    /// rewrites the document.
     pub fn writes_nodes(self, kinds: impl IntoIterator<Item = Kind>) -> Hook<Rewrite> {
         self.into_state::<Rewrite>().writes_nodes(kinds)
     }
@@ -508,26 +522,27 @@ impl Hook<Inspect> {
         self.into_state::<Rewrite>().writes_custom(kinds)
     }
 
-    /// Writes anything but exports: the handler rewrites the document. An
-    /// export is written only by naming it (`writes_export`).
-    pub fn writes_any(self) -> Hook<Rewrite> {
-        self.into_state::<Rewrite>().writes_any()
+    /// Writes `directive` nodes named `name` (replacing them, say): the
+    /// handler rewrites the document.
+    pub fn writes_directive(self, name: &str) -> Hook<Rewrite> {
+        self.into_state::<Rewrite>().writes_directive(name)
     }
 
-    /// Writes one value per document to `export`.
-    pub fn writes_export<T>(self, export: &PerDocument<T>) -> Self {
-        self.write(Data::Export(export.name.into()))
+    /// Writes `role` nodes named `name`, or every role of a domain
+    /// (`"py:*"`): the handler rewrites the document.
+    pub fn writes_role(self, name: &str) -> Hook<Rewrite> {
+        self.into_state::<Rewrite>().writes_role(name)
     }
 
-    /// Writes these metadata keys of the document. (A project hook has no
-    /// document, so it cannot write metadata.)
-    pub fn writes_metadata(self, keys: &[&str]) -> Self {
-        self.write_metadata(keys)
+    /// Writes nodes of any known kind: the handler rewrites the document.
+    /// See [`Hook::<Rewrite>::writes_all_nodes`].
+    pub fn writes_all_nodes(self) -> Hook<Rewrite> {
+        self.into_state::<Rewrite>().writes_all_nodes()
     }
 }
 
 impl Hook<Rewrite> {
-    /// Writes these node kinds too.
+    /// Writes (changes or produces) these node kinds too.
     pub fn writes_nodes(mut self, kinds: impl IntoIterator<Item = Kind>) -> Self {
         for kind in kinds {
             self = self.write(Data::Node(kind.name().into()));
@@ -543,16 +558,41 @@ impl Hook<Rewrite> {
         self
     }
 
-    /// Writes anything but exports (name those with `writes_export`).
-    pub fn writes_any(self) -> Self {
-        self.write(Data::Any(Empty {}))
+    /// Writes `directive` nodes named `name` too.
+    pub fn writes_directive(self, name: &str) -> Self {
+        self.write(Data::Directive(name.into()))
     }
 
-    /// Writes one value per document to `export`.
-    pub fn writes_export<T>(self, export: &PerDocument<T>) -> Self {
-        self.write(Data::Export(export.name.into()))
+    /// Writes `role` nodes named `name` (or a `"<domain>:*"` pattern) too.
+    pub fn writes_role(self, name: &str) -> Self {
+        self.write(Data::Role(name.into()))
     }
 
+    /// Writes nodes of any known kind (`{"node": "*"}`): for a hook that
+    /// expands its own placeholders into content of any kind. It is
+    /// related to every hook that reads or writes a node, so it runs one
+    /// at a time with them in its stage. Metadata keys and collections it
+    /// writes are still named on their own.
+    pub fn writes_all_nodes(self) -> Self {
+        self.write(Data::Node("*".into()))
+    }
+}
+
+impl Hook<Inspect> {
+    /// A hook run once per document, in `stage`. `id` is unique within the
+    /// plugin.
+    pub fn document(id: &str, stage: Stage) -> Self {
+        Hook::new(id, Scope::Document, stage)
+    }
+
+    /// Writes these metadata keys of the document. (A project hook has no
+    /// document, so it cannot write metadata.)
+    pub fn writes_metadata(self, keys: &[&str]) -> Self {
+        self.write_metadata(keys)
+    }
+}
+
+impl Hook<Rewrite> {
     /// Writes these metadata keys of the document. (A project hook has no
     /// document, so it cannot write metadata.)
     pub fn writes_metadata(self, keys: &[&str]) -> Self {
@@ -564,37 +604,24 @@ impl Hook<Project> {
     /// A hook run once per build, in `stage`, after everything it reads is
     /// complete for every document. `id` is unique within the plugin.
     pub fn project(id: &str, stage: Stage) -> Self {
-        Hook::new(id, Scope::Project, stage, None)
-    }
-
-    /// Writes the whole value of `export`.
-    pub fn writes_export<T>(self, export: &Whole<T>) -> Self {
-        self.write(Data::Export(export.name.into()))
+        Hook::new(id, Scope::Project, stage)
     }
 
     /// Generates documents.
     pub fn writes_documents(self) -> Self {
         self.write(Data::Documents(Empty {}))
     }
-
-    /// Writes no build data (an `assemble` hook that only writes output
-    /// files, say). Without it, or another `writes_*` call, a project hook
-    /// writes anything.
-    pub fn writes_nothing(mut self) -> Self {
-        self.decl.writes.get_or_insert_with(Vec::new);
-        self
-    }
 }
 
 impl<S> Hook<S> {
-    fn new(id: &str, scope: Scope, stage: Stage, writes: Option<Vec<Data>>) -> Self {
+    fn new(id: &str, scope: Scope, stage: Stage) -> Self {
         Self {
             decl: HookDecl {
                 id: id.into(),
                 scope,
                 stage,
-                reads: None,
-                writes,
+                reads: Vec::new(),
+                writes: Vec::new(),
                 before: Vec::new(),
                 after: Vec::new(),
             },
@@ -610,17 +637,17 @@ impl<S> Hook<S> {
     }
 
     fn read(mut self, data: Data) -> Self {
-        self.decl.reads.get_or_insert_with(Vec::new).push(data);
+        self.decl.reads.push(data);
         self
     }
 
     fn write(mut self, data: Data) -> Self {
-        self.decl.writes.get_or_insert_with(Vec::new).push(data);
+        self.decl.writes.push(data);
         self
     }
 
     /// Reads these node kinds. A document hook is only sent documents
-    /// containing one of the node kinds it reads.
+    /// containing a node kind, directive or role it reads.
     pub fn reads_nodes(mut self, kinds: impl IntoIterator<Item = Kind>) -> Self {
         for kind in kinds {
             self = self.read(Data::Node(kind.name().into()));
@@ -636,6 +663,17 @@ impl<S> Hook<S> {
         self
     }
 
+    /// Reads `directive` nodes named `name`, e.g. `"note"`.
+    pub fn reads_directive(self, name: &str) -> Self {
+        self.read(Data::Directive(name.into()))
+    }
+
+    /// Reads `role` nodes named `name`, e.g. `"py:func"`, or every role of
+    /// a domain (`"py:*"`).
+    pub fn reads_role(self, name: &str) -> Self {
+        self.read(Data::Role(name.into()))
+    }
+
     /// Reads these metadata keys.
     pub fn reads_metadata(mut self, keys: &[&str]) -> Self {
         for key in keys {
@@ -644,17 +682,16 @@ impl<S> Hook<S> {
         self
     }
 
-    /// Reads `export`, which the host delivers before the hook runs; see
-    /// [`Context::read`].
-    pub fn reads_export(self, export: &impl ExportHandle) -> Self {
-        self.read(Data::Export(export.export_name().into()))
+    /// Reads the collection `c`, with `T`'s shape. The host delivers it,
+    /// complete, before the hook runs; see [`Context::entries`].
+    pub fn reads<T: Shaped>(self, c: &Collection<T>) -> Self {
+        self.read(c.data())
     }
 
-    /// Reads anything. Unlike calling no `reads_*` method, this can be
-    /// combined with node kinds, to relate the hook to every other one
-    /// but only be sent documents with those kinds.
-    pub fn reads_any(self) -> Self {
-        self.read(Data::Any(Empty {}))
+    /// Writes entries to the collection `c`, with `T`'s shape; see
+    /// [`DocumentOutput::add`] and [`ProjectOutput::add`].
+    pub fn writes<T: Shaped>(self, c: &Collection<T>) -> Self {
+        self.write(c.data())
     }
 
     /// Reads the documents other hooks generate. Generated documents reach
@@ -692,52 +729,79 @@ impl<S> Hook<S> {
     }
 }
 
-/// Checks the name a piece of data carries: an export name, a metadata
-/// key or a custom node kind.
+/// Checks the name a piece of data carries: a collection name, a
+/// metadata key, a node kind, a directive or a role. `*` is only a node
+/// kind (`{"node": "*"}`) or the end of a role pattern (`"py:*"`).
 pub fn check_data(data: &Data) -> Result<(), String> {
     let well_formed =
         |s: &str| !s.is_empty() && !s.chars().any(|c| c.is_whitespace() || c.is_control());
+    let starry = |s: &str| s.contains('*');
     match data {
-        Data::Export(name) if !Data::is_valid_export_name(name) => Err(format!(
-            "`{name}` is not a valid export name (use ASCII letters, digits, `-`, `_` and `.`)"
+        Data::Collection(item) if !Data::is_valid_collection_name(&item.name) => Err(format!(
+            "`{}` is not a valid collection name (use ASCII letters, digits, `-`, `_` and `.`)",
+            item.name
         )),
-        Data::Metadata(key) if !well_formed(key) => Err(format!(
-            "`{key}` is not a valid metadata key (it must be non-empty, without spaces)"
+        Data::Metadata(key) if !well_formed(key) || starry(key) => Err(format!(
+            "`{key}` is not a valid metadata key (it must be non-empty, without spaces or `*`)"
         )),
-        Data::Node(kind) if !well_formed(kind.strip_prefix("custom:").unwrap_or(kind)) => {
+        Data::Node(kind) if kind == "*" => Ok(()),
+        Data::Node(kind)
+            if !well_formed(kind.strip_prefix("custom:").unwrap_or(kind)) || starry(kind) =>
+        {
             Err(format!("`{kind}` is not a valid node kind"))
+        }
+        Data::Directive(name) if !well_formed(name) || starry(name) => {
+            Err(format!("`{name}` is not a valid directive name"))
+        }
+        Data::Role(name)
+            if !well_formed(name)
+                || starry(
+                    name.strip_suffix(":*")
+                        .filter(|d| !d.is_empty())
+                        .unwrap_or(name),
+                ) =>
+        {
+            Err(format!(
+                "`{name}` is not a valid role name (a pattern is `<domain>:*`)"
+            ))
         }
         _ => Ok(()),
     }
 }
 
-/// Checks the names in a declaration: export names, metadata keys and
-/// custom kinds.
+/// Checks the names in a declaration: collection names, metadata keys,
+/// node kinds, directives and roles.
 pub fn check_decl(decl: &HookDecl) -> Result<(), String> {
-    for data in decl.reads.iter().chain(&decl.writes).flatten() {
+    for data in decl.reads.iter().chain(&decl.writes) {
         check_data(data).map_err(|e| format!("hook `{}`: {e}", decl.id))?;
     }
     Ok(())
 }
 
-/// Whether `writes` allows writing `data`.
-fn allows(writes: &Option<Vec<Data>>, data: &Data) -> bool {
-    match writes {
-        None => true,
-        Some(items) => items
-            .iter()
-            .any(|item| item == data || matches!(item, Data::Any(_))),
+/// Checks a renderer's `reads` and `writes`: collections only.
+pub fn check_render(reads: &[Data], writes: &[Data]) -> Result<(), String> {
+    for data in reads.iter().chain(writes) {
+        if !matches!(data, Data::Collection(_)) {
+            return Err(format!(
+                "a renderer reads and writes collections only, not {}",
+                serde_json::to_string(data).unwrap_or_default()
+            ));
+        }
+        check_data(data).map_err(|e| format!("renderer: {e}"))?;
     }
+    Ok(())
 }
 
-/// Whether `writes` names the export `name`. Unlike other data, an export
-/// is only written by a hook that names it: writing `any` (or declaring
-/// no `writes`) does not cover exports.
-fn allows_export(writes: &Option<Vec<Data>>, name: &str) -> bool {
+/// Whether `writes` names the metadata key or the document set `data`.
+fn allows(writes: &[Data], data: &Data) -> bool {
+    writes.iter().any(|item| item == data)
+}
+
+/// Whether `writes` names the collection `name`.
+fn allows_collection(writes: &[Data], name: &str) -> bool {
     writes
         .iter()
-        .flatten()
-        .any(|item| matches!(item, Data::Export(x) if x == name))
+        .any(|item| matches!(item, Data::Collection(c) if c.name == name))
 }
 
 fn undeclared(what: &str) -> PluginError {
@@ -746,18 +810,26 @@ fn undeclared(what: &str) -> PluginError {
     ))
 }
 
+fn add_entry(entries: &mut Entries, writes: &[Data], name: &str, value: Value) -> PluginResult<()> {
+    if !allows_collection(writes, name) {
+        return Err(undeclared(&format!("the collection `{name}`")));
+    }
+    entries.entry(name.into()).or_default().push(value);
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Outputs
 // ---------------------------------------------------------------------------
 
 /// What a document hook's handler produces besides the document: metadata
 /// changes (for an [`Inspect`] hook; a [`Rewrite`] hook changes the
-/// document's metadata directly), export values, diagnostics and
+/// document's metadata directly), collection entries, diagnostics and
 /// dependencies.
 pub struct DocumentOutput<S = Inspect> {
-    writes: Option<Vec<Data>>,
+    writes: Vec<Data>,
     metadata: Metadata,
-    exports: Metadata,
+    entries: Entries,
     diagnostics: Vec<Diagnostic>,
     dependencies: Vec<String>,
     error: Option<PluginError>,
@@ -768,7 +840,7 @@ impl<S> fmt::Debug for DocumentOutput<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DocumentOutput")
             .field("metadata", &self.metadata)
-            .field("exports", &self.exports)
+            .field("entries", &self.entries)
             .field("diagnostics", &self.diagnostics)
             .field("dependencies", &self.dependencies)
             .finish_non_exhaustive()
@@ -776,11 +848,11 @@ impl<S> fmt::Debug for DocumentOutput<S> {
 }
 
 impl<S> DocumentOutput<S> {
-    fn new(writes: Option<Vec<Data>>) -> Self {
+    fn new(writes: Vec<Data>) -> Self {
         Self {
             writes,
             metadata: Metadata::new(),
-            exports: Metadata::new(),
+            entries: Entries::new(),
             diagnostics: Vec::new(),
             dependencies: Vec::new(),
             error: None,
@@ -788,25 +860,22 @@ impl<S> DocumentOutput<S> {
         }
     }
 
-    /// Sets this document's value of `export`. Fails if the hook does not
-    /// declare that it writes it.
-    pub fn export<T: Serialize>(&mut self, export: &PerDocument<T>, value: T) -> PluginResult<()> {
-        if !allows_export(&self.writes, export.name) {
-            return Err(undeclared(&format!("the export `{}`", export.name)));
-        }
-        self.exports
-            .insert(export.name.into(), serde_json::to_value(value)?);
-        Ok(())
+    /// Adds `value` to the collection `c` (the host notes this document as
+    /// the entry's `source`). Fails if the hook does not declare that it
+    /// writes `c`.
+    pub fn add<T: Serialize>(&mut self, c: &Collection<T>, value: T) -> PluginResult<()> {
+        add_entry(
+            &mut self.entries,
+            &self.writes,
+            c.name,
+            serde_json::to_value(value)?,
+        )
     }
 
-    /// [`DocumentOutput::export`] for an export known only by name, with
+    /// [`DocumentOutput::add`] for a collection known only by name, with
     /// an already encoded value (for value-based bindings).
-    pub fn export_value(&mut self, name: &str, value: Value) -> PluginResult<()> {
-        if !allows_export(&self.writes, name) {
-            return Err(undeclared(&format!("the export `{name}`")));
-        }
-        self.exports.insert(name.into(), value);
-        Ok(())
+    pub fn add_value(&mut self, name: &str, value: Value) -> PluginResult<()> {
+        add_entry(&mut self.entries, &self.writes, name, value)
     }
 
     /// Reports a problem.
@@ -827,7 +896,7 @@ impl<S> DocumentOutput<S> {
         Ok(HookDocumentResult {
             document,
             metadata: (!self.metadata.is_empty()).then_some(self.metadata),
-            exports: self.exports,
+            entries: self.entries,
             diagnostics: self.diagnostics,
             dependencies: self.dependencies,
         })
@@ -858,11 +927,10 @@ impl DocumentOutput<Inspect> {
     }
 }
 
-/// What a project hook's handler produces: export values, generated
-/// documents, output files (in [`Stage::Assemble`]), diagnostics and
-/// dependencies.
+/// What a project hook's handler produces: collection entries, generated
+/// documents, diagnostics and dependencies.
 pub struct ProjectOutput {
-    writes: Option<Vec<Data>>,
+    writes: Vec<Data>,
     result: HookProjectResult,
     error: Option<PluginError>,
 }
@@ -876,7 +944,7 @@ impl fmt::Debug for ProjectOutput {
 }
 
 impl ProjectOutput {
-    fn new(writes: Option<Vec<Data>>) -> Self {
+    fn new(writes: Vec<Data>) -> Self {
         Self {
             writes,
             result: HookProjectResult::default(),
@@ -884,26 +952,21 @@ impl ProjectOutput {
         }
     }
 
-    /// Sets the whole value of `export`. Fails if the hook does not
-    /// declare that it writes it.
-    pub fn export<T: Serialize>(&mut self, export: &Whole<T>, value: T) -> PluginResult<()> {
-        if !allows_export(&self.writes, export.name) {
-            return Err(undeclared(&format!("the export `{}`", export.name)));
-        }
-        self.result
-            .exports
-            .insert(export.name.into(), serde_json::to_value(value)?);
-        Ok(())
+    /// Adds `value` to the collection `c`. Fails if the hook does not
+    /// declare that it writes `c`.
+    pub fn add<T: Serialize>(&mut self, c: &Collection<T>, value: T) -> PluginResult<()> {
+        add_entry(
+            &mut self.result.entries,
+            &self.writes,
+            c.name,
+            serde_json::to_value(value)?,
+        )
     }
 
-    /// [`ProjectOutput::export`] for an export known only by name, with
+    /// [`ProjectOutput::add`] for a collection known only by name, with
     /// an already encoded value (for value-based bindings).
-    pub fn export_value(&mut self, name: &str, value: Value) -> PluginResult<()> {
-        if !allows_export(&self.writes, name) {
-            return Err(undeclared(&format!("the export `{name}`")));
-        }
-        self.result.exports.insert(name.into(), value);
-        Ok(())
+    pub fn add_value(&mut self, name: &str, value: Value) -> PluginResult<()> {
+        add_entry(&mut self.result.entries, &self.writes, name, value)
     }
 
     /// Adds a generated document, with a `source` no other document has.
@@ -916,11 +979,6 @@ impl ProjectOutput {
             return;
         }
         self.result.documents.push(document);
-    }
-
-    /// Adds an output file (in [`Stage::Assemble`]).
-    pub fn file(&mut self, file: OutputFile) {
-        self.result.files.push(file);
     }
 
     /// Reports a problem.
@@ -1105,13 +1163,11 @@ impl<H: RunProject> DynProjectHook for DynamicFn<H> {
 }
 
 /// Whether a document hook with these `writes` may change the tree: it
-/// writes a node kind or anything (omitted counts as anything).
-fn rewrites(writes: &Option<Vec<Data>>) -> bool {
-    writes.as_ref().is_none_or(|items| {
-        items
-            .iter()
-            .any(|d| matches!(d, Data::Node(_) | Data::Any(_)))
-    })
+/// writes a node kind, a directive or a role.
+fn rewrites(writes: &[Data]) -> bool {
+    writes
+        .iter()
+        .any(|d| matches!(d, Data::Node(_) | Data::Directive(_) | Data::Role(_)))
 }
 
 impl<H: InspectDocument> Handler<Inspect> for H {
@@ -1174,13 +1230,12 @@ impl Registered {
     }
 }
 
-/// The export names a declaration reads.
-pub(crate) fn exports_read(decl: &HookDecl) -> Vec<String> {
-    decl.reads
+/// The collection names a declaration reads.
+pub(crate) fn collections_read(reads: &[Data]) -> Vec<String> {
+    reads
         .iter()
-        .flatten()
         .filter_map(|d| match d {
-            Data::Export(name) => Some(name.clone()),
+            Data::Collection(c) => Some(c.name.clone()),
             _ => None,
         })
         .collect()
@@ -1190,8 +1245,91 @@ pub(crate) fn exports_read(decl: &HookDecl) -> Vec<String> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::{Hook, Kind, Stage, check_decl};
+    use super::*;
+    use crate::Shape;
     use lsdocs_doctree::Node;
+    use serde::Deserialize;
+    use serde_json::json;
+
+    #[derive(Serialize, Deserialize, Shape)]
+    struct Asset {
+        path: crate::shape::OutputPath,
+        kind: String,
+    }
+
+    const ASSETS: Collection<Asset> = Collection::new("html-assets");
+
+    #[test]
+    fn collection_items_carry_their_shape() {
+        let decl = Hook::project("css", Stage::Decorate).writes(&ASSETS).decl();
+        assert_eq!(
+            serde_json::to_value(&decl.writes).unwrap(),
+            json!([{"collection": {"name": "html-assets", "shape": Asset::shape()}}])
+        );
+        assert_eq!(decl.reads, vec![]);
+        check_decl(&decl).unwrap();
+    }
+
+    #[test]
+    fn declarations_always_carry_reads_and_writes() {
+        let json = serde_json::to_value(Hook::project("p", Stage::Assemble).decl()).unwrap();
+        assert_eq!(json["reads"], json!([]));
+        assert_eq!(json["writes"], json!([]));
+    }
+
+    #[test]
+    fn adding_to_an_undeclared_collection_fails() {
+        let mut out = ProjectOutput::new(vec![]);
+        let err = out
+            .add(
+                &ASSETS,
+                Asset {
+                    path: "a.css".into(),
+                    kind: "css".into(),
+                },
+            )
+            .unwrap_err();
+        assert!(err.message().contains("html-assets"), "{err}");
+        let mut out = DocumentOutput::<Inspect>::new(vec![ASSETS.data()]);
+        out.add_value("html-assets", json!({"path": "a.css", "kind": "css"}))
+            .unwrap();
+        assert!(out.add_value("other", json!(1)).is_err());
+    }
+
+    #[test]
+    fn role_patterns_in_declarations() {
+        let decl = Hook::document("r", Stage::Resolve)
+            .reads_role("py:*")
+            .reads_directive("note")
+            .writes_role("py:*")
+            .writes_all_nodes()
+            .decl();
+        assert_eq!(
+            decl.reads,
+            vec![Data::Role("py:*".into()), Data::Directive("note".into())]
+        );
+        assert_eq!(
+            decl.writes,
+            vec![Data::Role("py:*".into()), Data::Node("*".into())]
+        );
+        check_decl(&decl).unwrap();
+        assert!(rewrites(&decl.writes));
+        for bad in [
+            Data::Role("*".into()),
+            Data::Role(":*".into()),
+            Data::Directive("*".into()),
+            Data::Metadata("*".into()),
+            Data::Node("custom:*".into()),
+        ] {
+            assert!(check_data(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn renderers_declare_collections_only() {
+        assert!(check_render(&[ASSETS.data()], &[]).is_ok());
+        assert!(check_render(&[Data::Node("heading".into())], &[]).is_err());
+    }
 
     #[test]
     fn reads_documents_wire_json() {
@@ -1201,34 +1339,18 @@ mod tests {
                 .reads_documents()
                 .decl(),
             Hook::document("r", Stage::Structure)
-                .writes_any()
+                .writes_all_nodes()
                 .reads_documents()
                 .decl(),
         ] {
             check_decl(&hook).unwrap();
             let json = serde_json::to_value(&hook).unwrap();
-            assert_eq!(json["reads"], serde_json::json!([{"documents": {}}]));
+            assert_eq!(json["reads"], json!([{"documents": {}}]));
         }
     }
 
-    #[test]
-    fn writes_nothing_wire_json() {
-        let hook = Hook::project("p", Stage::Assemble).writes_nothing().decl();
-        check_decl(&hook).unwrap();
-        let json = serde_json::to_value(&hook).unwrap();
-        assert_eq!(json["writes"], serde_json::json!([]));
-        let hook = Hook::project("p", Stage::Assemble)
-            .writes_nothing()
-            .writes_documents()
-            .decl();
-        let json = serde_json::to_value(&hook).unwrap();
-        assert_eq!(json["writes"], serde_json::json!([{"documents": {}}]));
-        let json = serde_json::to_value(Hook::project("p", Stage::Assemble).decl()).unwrap();
-        assert!(json.get("writes").is_none());
-    }
-
-    /// The `type` const of each variant of `Node`'s schema, minus `custom`
-    /// (plugin-defined kinds are not core kinds).
+    /// The `type` const of each variant of `Node`'s schema, minus `custom`,
+    /// `directive` and `role` (named by name, not by `Kind`).
     fn node_type_names() -> Vec<String> {
         let schema = serde_json::to_value(schemars::schema_for!(Node)).unwrap();
         let mut names: Vec<String> = schema["oneOf"]
@@ -1241,7 +1363,7 @@ mod tests {
                     .unwrap()
                     .to_owned()
             })
-            .filter(|n| n != "custom")
+            .filter(|n| !matches!(n.as_str(), "custom" | "directive" | "role"))
             .collect();
         names.sort();
         names
