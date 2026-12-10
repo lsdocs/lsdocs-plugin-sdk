@@ -289,7 +289,7 @@ dependencies = [
 
 [[package]]
 name = "lsdocs-plugin-lua"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lsdocs-plugin-sdk",
  "lsdocs-plugin-sdk-bindings",
@@ -301,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "lsdocs-plugin-node"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lsdocs-plugin-sdk",
  "lsdocs-plugin-sdk-bindings",
@@ -314,7 +314,7 @@ dependencies = [
 
 [[package]]
 name = "lsdocs-plugin-python"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lsdocs-plugin-sdk",
  "lsdocs-plugin-sdk-bindings",
@@ -327,7 +327,7 @@ dependencies = [
 
 [[package]]
 name = "lsdocs-plugin-sdk"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lsdocs-doctree",
  "lsdocs-plugin-sdk-derive",
@@ -373,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "lsdocs-rpc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytes",
  "futures-util",
