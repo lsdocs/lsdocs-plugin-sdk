@@ -14,6 +14,7 @@ plugin:hook({
   id = "shout",
   scope = lsdocs.Scope.DOCUMENT,
   stage = lsdocs.Stage.DECORATE,
+  reads = { lsdocs.Node.TEXT },
   writes = { lsdocs.Node.TEXT },
 }, function(params, ctx)
   local doc = params.document
@@ -38,21 +39,31 @@ The site config runs it like any plugin: `command = ["lua", "shout.lua"]`.
 - Hooks: `plugin:hook({ id=, scope=, stage=, reads=, writes=, before=,
   after= }, f)`. `scope` is `lsdocs.Scope.DOCUMENT` or `.PROJECT`, `stage`
   one of `lsdocs.Stage.STRUCTURE`, `.RESOLVE`, `.DECORATE`, `.ASSEMBLE`.
-  `reads` and `writes` list `lsdocs.Node.SECTION` (one member per core node
-  kind), `lsdocs.custom(kind)`, `lsdocs.metadata(key)`, `lsdocs.Export(name)`,
-  `lsdocs.DOCUMENTS` and `lsdocs.ANY`; leaving one out means anything, so a
-  document hook without `writes` is a rewrite hook. A hook writes only the
-  exports it names (`lsdocs.ANY` does not cover exports). Bad names raise a Lua
+  `reads` and `writes` are required (`{}` for nothing) and list
+  `lsdocs.Node.SECTION` (one member per core node kind),
+  `lsdocs.custom(kind)`, `lsdocs.directive(name)`, `lsdocs.role(name)`
+  (`"py:*"` for a domain), `lsdocs.metadata(key)`,
+  `lsdocs.Collection(name, shape)`, `lsdocs.ALL_NODES` and
+  `lsdocs.DOCUMENTS`; a document hook that writes a node kind is a rewrite
+  hook. Bad names, and a hook without `reads` or `writes`, raise a Lua
   error. `f(params, ctx)` gets `{ hook, document }` (a project hook only
   `{ hook }`). A document hook that writes no node kind returns `{ metadata,
-  exports }` (`lsdocs.null` removes a metadata key; returning a document is
-  an error); one that writes a node kind or `ANY` returns the document,
-  alone or under `document`; a project hook returns `{ exports, documents,
-  files }`. Any may add `diagnostics` and `dependencies`. `ctx:export(handle)`
-  reads an export the hook declares in `reads`, as delivered.
-  `plugin:defines({ nodes=, directives=, roles= })` declares definitions.
+  entries }` (`lsdocs.null` removes a metadata key; returning a document is
+  an error); one that writes a node kind returns the document, alone or
+  under `document`; a project hook returns `{ entries, documents }`. Any
+  may add `diagnostics` and `dependencies`. `entries` maps each collection
+  the hook writes to a list of values; `ctx:entries(handle)` reads one it
+  declares in `reads` (`{ from, source, value }` each), and
+  `ctx:is_unread(handle)` says whether nobody reads one it writes. Files
+  go into the site as entries of `lsdocs.FILES` (`{ path, content }`,
+  `content` being `{ bytes = lsdocs.bytes(s) }` or what
+  `ctx.stash:write(path, data)` returns); rendered pages arrive in
+  `lsdocs.PAGES`. `plugin:defines({ nodes=, directives=, roles= })`
+  declares definitions.
 - Handlers, each `function(params, ctx)` returning the result:
-  `plugin:parse(extensions, f)`, `plugin:render(formats, f)`. `params` is the
+  `plugin:parse(extensions, f, { directives=, roles= })` (the directives
+  and roles the format builds in), `plugin:render(formats, f, { reads=,
+  writes= })` (the collections it reads and writes). `params` is the
   request as the protocol schema shapes it. Shorthand results: `parse` may
   return the document alone; `render` a string (taken as `output`, with
   `extension` set to the format).
@@ -65,8 +76,10 @@ The site config runs it like any plugin: `command = ["lua", "shout.lua"]`.
   and for tests `lsdocs_plugin.call(plugin, method, params, options)`,
   which runs one handler in-process as the host would and returns
   `result, events` (`options`: `project`, `site`, `settings`, `config`,
-  `exports`). Render output, and that of each file a project hook writes,
-  comes back as a string.
+  `stash`, and `collections`, the entries delivered first). Render output
+  comes back as a string. `lsdocs_plugin.run(plugin, documents, options)`
+  runs every hook, delivering collections between them, and returns
+  `{ documents, diagnostics, collections }, events`.
 
 ## Values
 

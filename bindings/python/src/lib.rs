@@ -4,10 +4,11 @@
 //! module provides the pieces it wraps:
 //!
 //! - `NativePlugin`: a plugin definition holding Python callables.
-//! - `Context`: what handlers receive alongside their params.
+//! - `Context`: what handlers receive alongside their params, and
+//!   `Stash`, its `stash`.
 //! - `serve(plugin)`: runs the plugin until the host is done with it.
 //! - `call(plugin, method, params, ...)`: runs one handler in-process with a
-//!   fake host, for tests.
+//!   fake host, for tests; `run(plugin, documents, ...)` runs every hook.
 //!
 //! Handlers run on a blocking thread holding the GIL, one at a time
 //! (`max_concurrency` defaults to 1), while the protocol runs in Rust with
@@ -16,10 +17,10 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use lsdocs_plugin_sdk::protocol::{
-    Data, Defines, Diagnostic, ExportParams, HookDecl, HookDocumentParams, HookProjectParams,
+    Builtins, Data, Defines, Diagnostic, FileContent, HookDocumentParams, HookProjectParams,
     InitializeParams, LogLevel, PROTOCOL_VERSION, ParseParams, ProjectInfo, RenderParams, SiteInfo,
 };
-use lsdocs_plugin_sdk::{BoxFuture, Context, Event, EventSink, Kind};
+use lsdocs_plugin_sdk::{BoxFuture, Context, Event, EventSink, Kind, Plugin, Setup};
 use lsdocs_plugin_sdk_bindings::{DynamicPlugin, Handler, Value};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -152,19 +153,53 @@ impl NativePlugin {
         }
     }
 
-    fn set_parse(&mut self, extensions: Vec<String>, func: Py<PyAny>) {
+    /// Sets the parser; `builtins` is a `Builtins` dict (`directives`,
+    /// `roles`).
+    #[pyo3(signature = (extensions, func, builtins = None))]
+    fn set_parse(
+        &mut self,
+        extensions: Vec<String>,
+        func: Py<PyAny>,
+        builtins: Option<Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        if let Some(builtins) = builtins {
+            self.inner.builtins = serde_json::from_value::<Builtins>(to_value(&builtins)?)
+                .map_err(|e| PyValueError::new_err(format!("invalid builtins: {e}")))?;
+        }
         self.inner.parse = Some((extensions, py_handler(func)));
+        Ok(())
     }
 
-    fn set_render(&mut self, formats: Vec<String>, func: Py<PyAny>) {
+    /// Sets the renderer; `reads` and `writes` are lists of collection
+    /// items.
+    #[pyo3(signature = (formats, func, reads = Vec::new(), writes = Vec::new()))]
+    fn set_render(
+        &mut self,
+        formats: Vec<String>,
+        func: Py<PyAny>,
+        reads: Vec<Bound<'_, PyAny>>,
+        writes: Vec<Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        let items = |list: Vec<Bound<'_, PyAny>>| -> PyResult<Vec<Data>> {
+            list.iter()
+                .map(|d| {
+                    lsdocs_plugin_sdk_bindings::data_item(to_value(d)?)
+                        .map_err(PyValueError::new_err)
+                })
+                .collect()
+        };
+        let (reads, writes) = (items(reads)?, items(writes)?);
+        lsdocs_plugin_sdk::hooks::check_render(&reads, &writes).map_err(PyValueError::new_err)?;
+        self.inner.render_reads = reads;
+        self.inner.render_writes = writes;
         self.inner.render = Some((formats, py_handler(func)));
+        Ok(())
     }
 
     /// Declares a hook: `decl` is a `HookDecl` as a dict.
     fn add_hook(&mut self, decl: Bound<'_, PyAny>, func: Py<PyAny>) -> PyResult<()> {
-        let decl: HookDecl = serde_json::from_value(to_value(&decl)?)
-            .map_err(|e| PyValueError::new_err(format!("invalid hook: {e}")))?;
-        lsdocs_plugin_sdk::hooks::check_decl(&decl).map_err(PyValueError::new_err)?;
+        let decl = lsdocs_plugin_sdk_bindings::hook_decl(to_value(&decl)?)
+            .map_err(PyValueError::new_err)?;
         self.inner.hooks.push((decl, py_handler(func)));
         Ok(())
     }
@@ -245,28 +280,32 @@ impl PyContext {
         to_py(py, &config)
     }
 
-    /// The value of an export the running hook reads, as delivered (JSON
-    /// values: a dict from document source to value for a per-document
-    /// export). `handle` is an `Export`.
-    fn export<'py>(
+    /// The entries of a collection the running hook (or the renderer)
+    /// declares in its reads: a list of `{"from", "source"?, "value"}`.
+    /// `collection` is a `Collection` or its name.
+    fn entries<'py>(
         &self,
         py: Python<'py>,
-        handle: Bound<'py, PyAny>,
+        collection: Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let data = match handle.getattr("_data") {
-            Ok(data) => data,
-            Err(_) => handle.clone(),
-        };
-        let data: Data = serde_json::from_value(to_value(&data)?)
-            .map_err(|_| PyTypeError::new_err("expected an Export"))?;
-        let Data::Export(name) = data else {
-            return Err(PyTypeError::new_err("expected an Export"));
-        };
-        let value = self
-            .ctx
-            .read_value(&name)
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        let name = collection_name(&collection)?;
+        let value = lsdocs_plugin_sdk_bindings::entries(&self.ctx, &name)
+            .map_err(PyRuntimeError::new_err)?;
         to_py(py, &value)
+    }
+
+    /// Whether no configured plugin reads `collection` (a `Collection` or
+    /// its name), which this plugin writes: the host drops its entries.
+    fn is_unread(&self, collection: Bound<'_, PyAny>) -> PyResult<bool> {
+        Ok(self.ctx.is_unread_name(&collection_name(&collection)?))
+    }
+
+    /// The plugin's stash: its directory for files it makes.
+    #[getter]
+    fn stash(&self) -> PyStash {
+        PyStash {
+            ctx: self.ctx.clone(),
+        }
     }
 
     /// Sends a log line: level is "error", "warn", "info", "debug" or "trace".
@@ -319,6 +358,58 @@ impl PyContext {
     }
 }
 
+/// The name of a collection given as a `Collection` (anything with a
+/// `name`) or a string.
+fn collection_name(collection: &Bound<'_, PyAny>) -> PyResult<String> {
+    if let Ok(name) = collection.extract::<String>() {
+        return Ok(name);
+    }
+    collection
+        .getattr("name")
+        .and_then(|n| n.extract::<String>())
+        .map_err(|_| PyTypeError::new_err("expected a Collection or a collection name"))
+}
+
+/// The plugin's stash: its directory for files it makes during the build,
+/// which file entries name.
+#[pyclass(name = "Stash", module = "lsdocs_plugin._native")]
+struct PyStash {
+    ctx: Context,
+}
+
+#[pymethods]
+impl PyStash {
+    /// The stash directory, or None if the session has none.
+    #[getter]
+    fn dir(&self) -> Option<String> {
+        self.ctx
+            .stash()
+            .dir()
+            .map(|d| d.to_string_lossy().into_owned())
+    }
+
+    /// Writes `data` to `path` (relative, `/`-separated, inside the stash)
+    /// and returns the file content naming it, `{"stash": path}`.
+    fn write<'py>(&self, py: Python<'py>, path: &str, data: &[u8]) -> PyResult<Bound<'py, PyAny>> {
+        let value = lsdocs_plugin_sdk_bindings::stash_write(&self.ctx, path, data)
+            .map_err(PyRuntimeError::new_err)?;
+        to_py(py, &value)
+    }
+
+    /// The content of a file entry's `content` (`{"stash": path}` or
+    /// `{"bytes": [...]}`), as bytes.
+    fn read<'py>(&self, py: Python<'py>, file: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBytes>> {
+        let content: FileContent = serde_json::from_value(to_value(&file)?)
+            .map_err(|e| PyValueError::new_err(format!("invalid file content: {e}")))?;
+        let bytes = self
+            .ctx
+            .stash()
+            .read(&lsdocs_plugin_sdk::shape::File(content))
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(PyBytes::new(py, &bytes))
+    }
+}
+
 fn runtime() -> PyResult<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -335,17 +426,22 @@ fn serve(py: Python<'_>, plugin: &NativePlugin) -> PyResult<()> {
         .map_err(|e| PyRuntimeError::new_err(e.to_string()))
 }
 
-/// Checks the name in a piece of data: `kind` is "node", "metadata" or
-/// "export"; raises `ValueError` if `name` is malformed.
+/// Checks a data item in wire form (e.g. `{"node": "heading"}`); raises
+/// `ValueError` if it is malformed.
 #[pyfunction]
-fn check_data(kind: &str, name: String) -> PyResult<()> {
-    let data = match kind {
-        "node" => Data::Node(name),
-        "metadata" => Data::Metadata(name),
-        "export" => Data::Export(name),
-        other => return Err(PyValueError::new_err(format!("unknown kind {other:?}"))),
-    };
-    lsdocs_plugin_sdk::hooks::check_data(&data).map_err(PyValueError::new_err)
+fn check_data(item: Bound<'_, PyAny>) -> PyResult<()> {
+    lsdocs_plugin_sdk_bindings::data_item(to_value(&item)?)
+        .map(|_| ())
+        .map_err(PyValueError::new_err)
+}
+
+/// Checks a hook declaration (a `HookDecl` dict); raises `ValueError`,
+/// naming the hook, if it lacks `reads` or `writes` or is malformed.
+#[pyfunction]
+fn check_hook(decl: Bound<'_, PyAny>) -> PyResult<()> {
+    lsdocs_plugin_sdk_bindings::hook_decl(to_value(&decl)?)
+        .map(|_| ())
+        .map_err(PyValueError::new_err)
 }
 
 /// Records events for `call`.
@@ -384,12 +480,60 @@ fn decode<T: serde::de::DeserializeOwned>(method: &str, value: Value) -> Result<
     serde_json::from_value(value).map_err(|e| format!("invalid {method} params: {e}"))
 }
 
+fn from_py<T: serde::de::DeserializeOwned + Default>(
+    what: &str,
+    value: Option<Bound<'_, PyAny>>,
+) -> PyResult<T> {
+    match value {
+        Some(v) => serde_json::from_value(to_value(&v)?)
+            .map_err(|e| PyValueError::new_err(format!("invalid {what}: {e}"))),
+        None => Ok(T::default()),
+    }
+}
+
+/// The plugin and its session, as `initialize` would set them up, for
+/// `call` and `run`. Settings given are used as they are; otherwise the
+/// plugin reads its `config_files`, as it would at `initialize`.
+fn session(
+    plugin: &NativePlugin,
+    site: Option<Bound<'_, PyAny>>,
+    settings: Option<Bound<'_, PyAny>>,
+    config: Option<Bound<'_, PyAny>>,
+    project: Option<Bound<'_, PyAny>>,
+    stash: Option<String>,
+) -> PyResult<(Plugin, Setup)> {
+    let init = InitializeParams {
+        protocol_version: PROTOCOL_VERSION.into(),
+        project: from_py::<ProjectInfo>("project", project)?,
+        site: from_py::<SiteInfo>("site", site)?,
+        config: from_py("config", config)?,
+        stash: stash.unwrap_or_default(),
+        ..InitializeParams::default()
+    };
+    let plugin = plugin.inner.clone().into_plugin();
+    let setup = match settings {
+        Some(s) => Setup::with_settings(init, to_value(&s)?),
+        None => plugin.setup(&init).map_err(PyRuntimeError::new_err)?,
+    };
+    Ok((plugin, setup))
+}
+
+fn take_events<'py>(py: Python<'py>, recorder: &Recorder) -> PyResult<Bound<'py, PyAny>> {
+    let events: Vec<Value> =
+        std::mem::take(&mut *recorder.0.lock().unwrap_or_else(PoisonError::into_inner))
+            .into_iter()
+            .map(event_value)
+            .collect::<serde_json::Result<_>>()
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    to_py(py, &Value::Array(events))
+}
+
 /// Calls one of the plugin's handlers in-process, as the host would, and
 /// returns `(result, events)`. For tests; see `lsdocs_plugin.testing`.
 // Mirrors the test helper's keyword arguments, one per context field.
 #[allow(clippy::too_many_arguments)]
 #[pyfunction]
-#[pyo3(signature = (plugin, method, params = None, site = None, settings = None, config = None, project = None, exports = None))]
+#[pyo3(signature = (plugin, method, params = None, site = None, settings = None, config = None, project = None, collections = None, stash = None))]
 fn call<'py>(
     py: Python<'py>,
     plugin: &NativePlugin,
@@ -399,59 +543,26 @@ fn call<'py>(
     settings: Option<Bound<'py, PyAny>>,
     config: Option<Bound<'py, PyAny>>,
     project: Option<Bound<'py, PyAny>>,
-    exports: Option<Bound<'py, PyAny>>,
+    collections: Option<Bound<'py, PyAny>>,
+    stash: Option<String>,
 ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
-    let exports: serde_json::Map<String, Value> = match exports {
-        Some(e) => serde_json::from_value(to_value(&e)?)
-            .map_err(|e| PyValueError::new_err(format!("invalid exports: {e}")))?,
-        None => Default::default(),
+    let collections = match collections {
+        Some(c) => to_value(&c)?,
+        None => Value::Null,
     };
     let params = match params {
         Some(p) => to_value(&p)?,
         None => Value::Null,
     };
-    let site: SiteInfo = match site {
-        Some(s) => serde_json::from_value(to_value(&s)?)
-            .map_err(|e| PyValueError::new_err(format!("invalid site: {e}")))?,
-        None => SiteInfo::default(),
-    };
-    let project: ProjectInfo = match project {
-        Some(p) => serde_json::from_value(to_value(&p)?)
-            .map_err(|e| PyValueError::new_err(format!("invalid project: {e}")))?,
-        None => ProjectInfo::default(),
-    };
-    let config: lsdocs_plugin_sdk::protocol::ConfigInfo = match config {
-        Some(c) => serde_json::from_value(to_value(&c)?)
-            .map_err(|e| PyValueError::new_err(format!("invalid config: {e}")))?,
-        None => Default::default(),
-    };
-    let init = InitializeParams {
-        protocol_version: PROTOCOL_VERSION.into(),
-        project,
-        site,
-        config,
-        ..InitializeParams::default()
-    };
-    let plugin = plugin.inner.clone().into_plugin();
-    // Settings given are used as they are; otherwise the plugin reads its
-    // `config_files`, as it would at `initialize`.
-    let setup = match settings {
-        Some(s) => lsdocs_plugin_sdk::Setup::with_settings(init, to_value(&s)?),
-        None => plugin.setup(&init).map_err(PyRuntimeError::new_err)?,
-    };
+    let (plugin, setup) = session(plugin, site, settings, config, project, stash)?;
     let recorder = Arc::new(Recorder::default());
     let ctx = Context::new(recorder.clone(), &setup);
     let method_name = method.to_owned();
     let rt = runtime()?;
     let result: Result<Value, String> = py.detach(|| {
         rt.block_on(async {
-            // Deliver the exports first, as the host does before a hook.
-            for (name, value) in exports {
-                plugin
-                    .export(ExportParams { name, value }, &ctx)
-                    .await
-                    .map_err(|e| e.to_string())?;
-            }
+            // Deliver the collections first, as the host does before a hook.
+            lsdocs_plugin_sdk_bindings::deliver(&plugin, &ctx, collections).await?;
             match method_name.as_str() {
                 "hook/document" => to_json(
                     plugin
@@ -481,50 +592,66 @@ fn call<'py>(
     let result = result.map_err(PyRuntimeError::new_err)?;
     let result_py = to_py(py, &result)?;
     // Give render output back as bytes.
-    let as_bytes = |dict: &Bound<'_, PyDict>, value: &Value| -> PyResult<()> {
-        if let Some(Value::Array(bytes)) = value.get("output") {
-            let bytes: Vec<u8> = bytes
-                .iter()
-                .filter_map(|b| b.as_u64().map(|b| b as u8))
-                .collect();
-            dict.set_item("output", PyBytes::new(py, &bytes))?;
-        }
-        Ok(())
-    };
     if method == "render"
         && let Ok(dict) = result_py.cast::<PyDict>()
+        && let Some(Value::Array(bytes)) = result.get("output")
     {
-        as_bytes(dict, &result)?;
+        let bytes: Vec<u8> = bytes
+            .iter()
+            .filter_map(|b| b.as_u64().map(|b| b as u8))
+            .collect();
+        dict.set_item("output", PyBytes::new(py, &bytes))?;
     }
-    // And each file a project hook writes.
-    if method == "hook/project"
-        && let Ok(dict) = result_py.cast::<PyDict>()
-        && let Some(files) = dict.get_item("files")?
-        && let Ok(files) = files.cast::<PyList>()
-        && let Some(Value::Array(values)) = result.get("files")
-    {
-        for (file, value) in files.iter().zip(values) {
-            if let Ok(file) = file.cast::<PyDict>() {
-                as_bytes(file, value)?;
-            }
-        }
-    }
-    let events: Vec<Value> =
-        std::mem::take(&mut *recorder.0.lock().unwrap_or_else(PoisonError::into_inner))
-            .into_iter()
-            .map(event_value)
-            .collect::<serde_json::Result<_>>()
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok((result_py, to_py(py, &Value::Array(events))?))
+    Ok((result_py, take_events(py, &recorder)?))
+}
+
+/// Runs every hook of the plugin over `documents` in-process, as the host
+/// would, and returns `(run, events)`: `run` is `{"documents",
+/// "diagnostics", "collections"}`. For tests; see `lsdocs_plugin.testing`.
+#[allow(clippy::too_many_arguments)]
+#[pyfunction]
+#[pyo3(signature = (plugin, documents, site = None, settings = None, config = None, project = None, stash = None))]
+fn run<'py>(
+    py: Python<'py>,
+    plugin: &NativePlugin,
+    documents: Bound<'py, PyAny>,
+    site: Option<Bound<'py, PyAny>>,
+    settings: Option<Bound<'py, PyAny>>,
+    config: Option<Bound<'py, PyAny>>,
+    project: Option<Bound<'py, PyAny>>,
+    stash: Option<String>,
+) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let documents = to_value(&documents)?;
+    let (plugin, setup) = session(plugin, site, settings, config, project, stash)?;
+    let recorder = Arc::new(Recorder::default());
+    let ctx = Context::new(recorder.clone(), &setup);
+    let rt = runtime()?;
+    let result = py
+        .detach(|| rt.block_on(lsdocs_plugin_sdk_bindings::run(&plugin, &ctx, documents)))
+        .map_err(PyRuntimeError::new_err)?;
+    Ok((to_py(py, &result)?, take_events(py, &recorder)?))
 }
 
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<NativePlugin>()?;
     m.add_class::<PyContext>()?;
+    m.add_class::<PyStash>()?;
     m.add_function(wrap_pyfunction!(serve, m)?)?;
     m.add_function(wrap_pyfunction!(call, m)?)?;
+    m.add_function(wrap_pyfunction!(run, m)?)?;
     m.add_function(wrap_pyfunction!(check_data, m)?)?;
+    m.add_function(wrap_pyfunction!(check_hook, m)?)?;
+    // The shapes of the host's collections.
+    let shape = |s| to_py(m.py(), &serde_json::to_value(s).unwrap_or_default());
+    m.add(
+        "PAGES_SHAPE",
+        shape(lsdocs_plugin_sdk::protocol::pages_shape())?,
+    )?;
+    m.add(
+        "FILES_SHAPE",
+        shape(lsdocs_plugin_sdk::protocol::files_shape())?,
+    )?;
     m.add("PROTOCOL_VERSION", PROTOCOL_VERSION)?;
     // The core node kinds, as the `type` strings of their nodes.
     m.add(

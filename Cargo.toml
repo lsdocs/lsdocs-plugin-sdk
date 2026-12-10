@@ -18,6 +18,7 @@ lsdocs-protocol = { git = "https://github.com/lsdocs/lsdocs-protocol", branch = 
 lsdocs-rpc = { path = "crates/rpc", version = "0.1.0" }
 lsdocs-plugin-sdk = { path = "crates/plugin-sdk", version = "0.1.0" }
 lsdocs-plugin-sdk-bindings = { path = "crates/plugin-sdk-bindings", version = "0.1.0" }
+lsdocs-plugin-sdk-derive = { path = "crates/plugin-sdk-derive", version = "0.1.0" }
 # Only for tests (plugin-sdk lists the core node kinds from its schema).
 lsdocs-doctree = { git = "https://github.com/lsdocs/lsdocs-doctree", branch = "main" }
 
@@ -33,12 +34,15 @@ napi-derive = "3.7.1"
 # The stable ABI (abi3-py311 or abi3t-py315) is chosen per wheel build
 # (lsdocs/.github's build-wheels.yml, `--features pyo3/<abi>`).
 pyo3 = { version = "0.30.1", features = ["generate-import-lib"] }
+proc-macro2 = "1.0.107"
 pythonize = "0.30.0"
+quote = "1.0.47"
 rmp = "0.8.15"
 rmp-serde = "1.3.1"
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+syn = { version = "2.0.119", default-features = false, features = ["clone-impls", "derive", "parsing", "printing", "proc-macro"] }
 tokio = { version = "1.54.1", default-features = false }
 tokio-util = { version = "0.7.20", default-features = false }
 toml = "1.2.1"

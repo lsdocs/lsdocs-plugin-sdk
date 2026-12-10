@@ -20,24 +20,30 @@ and a :class:`Context`, and returns the result::
     if __name__ == "__main__":
         plugin.serve()
 
-A hook declares what it reads and writes (:class:`Node` kinds,
-:class:`Metadata` keys, :class:`Export` names, :data:`DOCUMENTS`,
-:data:`ANY`; leaving ``reads`` or ``writes`` out means anything, so a hook
-that does not say what it writes is a rewrite hook). A hook writes only
-the :class:`Export` names it lists: :data:`ANY` does not cover exports. Its handler gets
-``{"hook", "document"}`` (a project hook only ``{"hook"}``) and returns:
+A hook declares what it reads and writes, always (an empty list for
+nothing): :class:`Node` kinds, :class:`Custom` kinds, :class:`Directive`
+and :class:`Role` syntax, :class:`Metadata` keys, :class:`Collection`
+entries and :data:`DOCUMENTS`; data items in wire form (dicts such as
+``{"node": "heading"}``) work too. Its handler gets ``{"hook",
+"document"}`` (a project hook only ``{"hook"}``) and returns:
 
-- a document hook that writes no node kind (nor :data:`ANY`): a map
-  ``{"metadata": {...}, "exports": {...}}`` (a ``None`` metadata value
-  removes the key); returning a document is an error;
-- a document hook that writes a node kind or :data:`ANY`: the changed
-  document (alone, or under ``"document"``);
-- a project hook: ``{"exports", "documents", "files"}``.
+- a document hook that writes no node kind: a map ``{"metadata": {...},
+  "entries": {...}}`` (a ``None`` metadata value removes the key);
+  returning a document is an error;
+- a document hook that writes a node kind: the changed document (alone,
+  or under ``"document"``), with ``"entries"`` if it adds any;
+- a project hook: ``{"entries", "documents"}``.
 
-Any of them may add ``"diagnostics"`` and ``"dependencies"``. A hook reads
-an export it declares with ``ctx.export(handle)``, which returns the value
-as delivered (for a per-document export, a dict from document source to
-value). Definitions (node kinds, directives, roles) are declared with
+Any of them may add ``"diagnostics"`` and ``"dependencies"``. ``entries``
+maps each collection the hook writes to a list of values; the host stamps
+each with the plugin and the document it came from. A hook reads a
+collection it declares with ``ctx.entries(collection)``: a list of
+``{"from", "source", "value"}`` in the host's order. A plugin writes a
+file into the site by adding an entry to :data:`FILES` whose ``content``
+is ``{"bytes": data}`` or a file it wrote to its stash
+(``ctx.stash.write(path, data)``). ``ctx.is_unread(collection)`` says
+whether nobody reads a collection the plugin writes, so the work can be
+skipped. Definitions (node kinds, directives, roles) are declared with
 :meth:`Plugin.defines`.
 
 Shorthand results: ``parse`` handlers may return just the document;
@@ -69,16 +75,20 @@ from . import _aio, _native
 from ._native import PROTOCOL_VERSION, Context
 
 __all__ = [
-    "ANY",
+    "ALL_NODES",
     "DOCUMENTS",
+    "FILES",
+    "PAGES",
     "PROTOCOL_VERSION",
+    "Collection",
     "Context",
     "Custom",
-    "Export",
+    "Directive",
     "Handler",
     "Metadata",
     "Node",
     "Plugin",
+    "Role",
     "Scope",
     "Stage",
 ]
@@ -121,11 +131,40 @@ class Custom:
     kind: str
 
     def __post_init__(self) -> None:
-        _native.check_data("node", f"custom:{self.kind}")
+        _native.check_data(self._data)
 
     @property
     def _data(self) -> dict[str, Any]:
         return {"node": f"custom:{self.kind}"}
+
+
+@dataclass(frozen=True)
+class Directive:
+    """A directive's node (``directive:<name>``), as a parser builds it."""
+
+    name: str
+
+    def __post_init__(self) -> None:
+        _native.check_data(self._data)
+
+    @property
+    def _data(self) -> dict[str, Any]:
+        return {"directive": self.name}
+
+
+@dataclass(frozen=True)
+class Role:
+    """A role's node (``role:<name>``), as a parser builds it; ``"py:*"``
+    stands for every role of the ``py`` domain."""
+
+    name: str
+
+    def __post_init__(self) -> None:
+        _native.check_data(self._data)
+
+    @property
+    def _data(self) -> dict[str, Any]:
+        return {"role": self.name}
 
 
 @dataclass(frozen=True)
@@ -135,53 +174,71 @@ class Metadata:
     key: str
 
     def __post_init__(self) -> None:
-        _native.check_data("metadata", self.key)
+        _native.check_data(self._data)
 
     @property
     def _data(self) -> dict[str, Any]:
         return {"metadata": self.key}
 
 
-@dataclass(frozen=True)
-class Export:
-    """A named export: what a hook writes for other hooks to read. A
-    document hook writes one value per document, a project hook one value;
-    a hook that reads it gets it with ``ctx.export(handle)``."""
+@dataclass(frozen=True, eq=False)
+class Collection:
+    """A named collection: entries hooks write for others to read, each
+    fitting ``shape`` (the protocol's shape, written as JSON: ``"string"``,
+    ``{"list": "integer"}``, ``{"record": {"title": "string", "n":
+    {"optional": "integer"}}}``, ...). A writer declares the shape it
+    writes and a reader the shape it reads; the host checks that the two
+    fit. Read it with ``ctx.entries(collection)``."""
 
     name: str
+    shape: Any = "any"
 
     def __post_init__(self) -> None:
-        _native.check_data("export", self.name)
+        _native.check_data(self._data)
 
     @property
     def _data(self) -> dict[str, Any]:
-        return {"export": self.name}
+        return {"collection": {"name": self.name, "shape": self.shape}}
 
 
 @dataclass(frozen=True)
-class _Marker:
-    key: str
+class _Item:
+    data: tuple[str, Any]
 
     @property
     def _data(self) -> dict[str, Any]:
-        return {self.key: {}}
+        key, value = self.data
+        return {key: value}
 
 
-ANY = _Marker("any")
-"""Anything: as a read, every other hook's data; as a write, anything."""
-DOCUMENTS = _Marker("documents")
+ALL_NODES = _Item(("node", "*"))
+"""Every node kind: as a write, the hook may change any node."""
+DOCUMENTS = _Item(("documents", {}))
 """The set of documents itself (a project hook that generates documents)."""
+PAGES = Collection("pages", _native.PAGES_SHAPE)
+"""The host's collection of rendered pages: ``{source, path, metadata}``."""
+FILES = Collection("files", _native.FILES_SHAPE)
+"""The host's collection of files to write into the site: ``{path,
+content}``, with ``content`` ``{"bytes": data}`` or a stash file."""
 
 
 def _data_list(items: Iterable[Any] | None) -> list[dict[str, Any]] | None:
     if items is None:
         return None
-    try:
-        return [item._data for item in items]
-    except AttributeError:
-        raise TypeError(
-            "reads and writes are lists of Node kinds, Custom, Metadata, Export, DOCUMENTS and ANY"
-        ) from None
+    out = []
+    for item in items:
+        if isinstance(item, dict):
+            _native.check_data(item)
+            out.append(item)
+            continue
+        try:
+            out.append(item._data)
+        except AttributeError:
+            raise TypeError(
+                "reads and writes are lists of Node kinds, Custom, Directive, Role, Metadata, "
+                "Collection, ALL_NODES and DOCUMENTS (or data items as dicts)"
+            ) from None
+    return out
 
 
 Handler = Callable[[dict[str, Any], Context], Any]
@@ -217,12 +274,12 @@ class Plugin:
         after: Iterable[str] = (),
     ) -> Callable[[F], F]:
         """Registers a hook: ``id`` is unique within the plugin. ``reads``
-        and ``writes`` list the :class:`Node` kinds, :class:`Custom` kinds,
-        :class:`Metadata` keys, :class:`Export` names, :data:`DOCUMENTS` and
-        :data:`ANY` it reads and writes; leave one out to mean anything (so a
-        document hook without ``writes`` may write anything: it is a rewrite
-        hook and returns a document). A document hook is only sent documents containing a node kind it reads. ``before``
-        and ``after`` are hooks it must run before or after, as
+        and ``writes`` list the data it reads and writes (see the module
+        docs); both are required, an empty list meaning nothing, and
+        leaving one out raises ``ValueError``. A document hook that writes
+        a node kind is a rewrite hook and returns a document. A document
+        hook is only sent documents containing a node kind it reads.
+        ``before`` and ``after`` are hooks it must run before or after, as
         ``"<plugin>/<id>"`` or ``"<plugin>/*"``. See the module docs for
         what the handler gets and returns."""
         decl: dict[str, Any] = {"id": id, "scope": scope.value, "stage": stage.value}
@@ -232,6 +289,8 @@ class Plugin:
             decl["writes"] = _data_list(writes)
         decl["before"] = list(before)
         decl["after"] = list(after)
+        # Checked now, so a bad declaration fails where it is written.
+        _native.check_hook(decl)
 
         def register(func: F) -> F:
             self._native.add_hook(decl, _aio.adapt(func))
@@ -258,22 +317,43 @@ class Plugin:
             }
         )
 
-    def parse(self, *, extensions: Iterable[str]) -> Callable[[F], F]:
-        """Registers the parser for files with these extensions (no dot)."""
+    def parse(
+        self,
+        *,
+        extensions: Iterable[str],
+        directives: Iterable[dict[str, Any]] = (),
+        roles: Iterable[dict[str, Any]] = (),
+    ) -> Callable[[F], F]:
+        """Registers the parser for files with these extensions (no dot).
+        ``directives`` and ``roles`` are the ones the format builds in
+        (dicts shaped like the protocol's ``DirectiveSyntax`` and
+        ``RoleSyntax``)."""
         exts = list(extensions)
+        builtins = {"directives": list(directives), "roles": list(roles)}
 
         def register(func: F) -> F:
-            self._native.set_parse(exts, _aio.adapt(func))
+            self._native.set_parse(exts, _aio.adapt(func), builtins)
             return func
 
         return register
 
-    def render(self, *, formats: Iterable[str]) -> Callable[[F], F]:
-        """Registers the renderer for these output formats."""
+    def render(
+        self,
+        *,
+        formats: Iterable[str],
+        reads: Iterable[Any] = (),
+        writes: Iterable[Any] = (),
+    ) -> Callable[[F], F]:
+        """Registers the renderer for these output formats. ``reads`` are
+        the :class:`Collection` s it reads (complete before it renders,
+        through ``ctx.entries``); ``writes`` those it adds entries to (a
+        result's ``"entries"``)."""
         fmts = list(formats)
+        reads_ = _data_list(reads) or []
+        writes_ = _data_list(writes) or []
 
         def register(func: F) -> F:
-            self._native.set_render(fmts, _aio.adapt(func))
+            self._native.set_render(fmts, _aio.adapt(func), reads_, writes_)
             return func
 
         return register

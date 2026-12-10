@@ -20,17 +20,20 @@
 //!
 //! | Hook | Returns |
 //! |---|---|
-//! | document, writes no node kind | `{"metadata": {...}, "exports": {...}}` (a `null` metadata value removes the key); a `document` key is an error |
-//! | document, writes a node kind or anything | the document (alone, or under `document`); `exports` may come with it |
-//! | project | `{"exports", "documents", "files", "diagnostics", "dependencies"}` |
+//! | document, writes no node kind | `{"metadata": {...}, "entries": {...}}` (a `null` metadata value removes the key); a `document` key is an error |
+//! | document, writes a node kind | the document (alone, or under `document`); `entries` may come with it |
+//! | project | `{"entries", "documents"}` |
 //!
-//! `diagnostics` and `dependencies` may come with any of them. Which of
-//! the first two a document hook is follows from its declaration's
-//! `writes` (omitted counts as anything).
+//! `diagnostics` and `dependencies` may come with any of them, and a
+//! renderer's result may carry `entries` too. `entries` maps each
+//! collection the hook declares in its `writes` to a list of values. Which
+//! of the first two a document hook is follows from its declaration's
+//! `writes`. A declaration must give `reads` and `writes` (empty lists for
+//! nothing); [`hook_decl`] checks one.
 //!
-//! Binary output (`output` of `render` and of each file a project hook
-//! returns) may be a string or bytes; bindings pass bytes as a list of
-//! byte values.
+//! Binary output (`output` of `render`) may be a string or bytes; bindings
+//! pass bytes as a list of byte values. A file entry's content is
+//! `{"stash": path}` (see [`stash_write`]) or `{"bytes": [...]}`.
 
 use std::fmt;
 use std::sync::Arc;
@@ -40,7 +43,8 @@ use lsdocs_plugin_sdk::hooks::{
     DocumentOutput, InspectDocument, ProjectOutput, RewriteDocument, RunProject,
 };
 use lsdocs_plugin_sdk::protocol::{
-    Defines, Diagnostic, HookDecl, OutputFile, ParseParams, ParseResult, RenderParams, RenderResult,
+    Builtins, CollectionParams, Data, Defines, Diagnostic, Entry, HookDecl, ParseParams,
+    ParseResult, RenderParams, RenderResult,
 };
 pub use lsdocs_plugin_sdk::{BoxFuture, Context, Event, Plugin};
 use lsdocs_plugin_sdk::{Parser, PluginError, PluginResult, Renderer};
@@ -64,8 +68,14 @@ pub struct DynamicPlugin {
     pub max_concurrency: Option<u32>,
     /// File extensions and the `parse` handler.
     pub parse: Option<(Vec<String>, Handler)>,
+    /// The directives and roles the parser builds in.
+    pub builtins: Builtins,
     /// Output formats and the `render` handler.
     pub render: Option<(Vec<String>, Handler)>,
+    /// The collections the renderer reads (complete before it renders).
+    pub render_reads: Vec<Data>,
+    /// The collections the renderer writes entries to.
+    pub render_writes: Vec<Data>,
     /// The settings files the plugin reads, relative to `.config/`, with
     /// `{name}` standing for its name in the project config
     /// (`lsdocs/{name}/settings.toml`). They are read at `initialize`; the
@@ -74,8 +84,8 @@ pub struct DynamicPlugin {
     pub config_files: Vec<String>,
     /// The hooks, each with its declaration and handler; see the module
     /// docs for what a handler gets and returns. A document hook is an
-    /// inspect hook (metadata and exports) unless its declaration writes
-    /// a node kind or anything, then a rewrite hook (the document).
+    /// inspect hook (metadata and entries) unless its declaration writes
+    /// a node kind, then a rewrite hook (the document).
     pub hooks: Vec<(HookDecl, Handler)>,
     /// The node kinds, directives and roles the plugin defines.
     pub defines: Option<Defines>,
@@ -87,7 +97,10 @@ impl fmt::Debug for DynamicPlugin {
             .field("name", &self.name)
             .field("version", &self.version)
             .field("parse", &self.parse.as_ref().map(|(e, _)| e))
+            .field("builtins", &self.builtins)
             .field("render", &self.render.as_ref().map(|(f, _)| f))
+            .field("render_reads", &self.render_reads)
+            .field("render_writes", &self.render_writes)
             .field("config_files", &self.config_files)
             .field(
                 "hooks",
@@ -112,6 +125,7 @@ impl DynamicPlugin {
         if let Some((extensions, handler)) = self.parse {
             plugin = plugin.parser(DynParser {
                 extensions,
+                builtins: self.builtins,
                 handler,
             });
         }
@@ -128,7 +142,12 @@ impl DynamicPlugin {
             plugin = plugin.defines(move |_| defines.clone());
         }
         if let Some((formats, handler)) = self.render {
-            plugin = plugin.renderer(DynRenderer { formats, handler });
+            plugin = plugin.renderer(DynRenderer {
+                formats,
+                reads: self.render_reads,
+                writes: self.render_writes,
+                handler,
+            });
         }
         plugin
     }
@@ -193,12 +212,17 @@ fn wrap_document(value: Value) -> Value {
 
 struct DynParser {
     extensions: Vec<String>,
+    builtins: Builtins,
     handler: Handler,
 }
 
 impl Parser for DynParser {
     fn extensions(&self) -> Vec<String> {
         self.extensions.clone()
+    }
+
+    fn builtins(&self) -> Builtins {
+        self.builtins.clone()
     }
 
     async fn parse(&self, params: ParseParams, ctx: &Context) -> PluginResult<ParseResult> {
@@ -217,6 +241,8 @@ impl Parser for DynParser {
 
 struct DynRenderer {
     formats: Vec<String>,
+    reads: Vec<Data>,
+    writes: Vec<Data>,
     handler: Handler,
 }
 
@@ -225,9 +251,17 @@ impl Renderer for DynRenderer {
         self.formats.clone()
     }
 
+    fn reads(&self) -> Vec<Data> {
+        self.reads.clone()
+    }
+
+    fn writes(&self) -> Vec<Data> {
+        self.writes.clone()
+    }
+
     async fn render(&self, params: RenderParams, ctx: &Context) -> PluginResult<RenderResult> {
         let format = params.format.clone();
-        call(&self.handler, "render", &params, ctx, |v| match v {
+        let result: RenderResult = call(&self.handler, "render", &params, ctx, |v| match v {
             Value::String(output) => serde_json::json!({ "output": output, "extension": format }),
             Value::Object(mut map) => {
                 map.entry("extension").or_insert(Value::String(format));
@@ -235,7 +269,14 @@ impl Renderer for DynRenderer {
             }
             other => other,
         })
-        .await
+        .await?;
+        let declared = collections_read(&self.writes);
+        if let Some(name) = result.entries.keys().find(|n| !declared.contains(n)) {
+            return Err(PluginError::new(format!(
+                "the renderer added entries to `{name}`, which it does not declare in its writes"
+            )));
+        }
+        Ok(result)
     }
 }
 
@@ -305,14 +346,25 @@ impl DynHook {
             .transpose()
     }
 
-    fn exports(
+    /// Takes `entries`, a map from collection name to a list of values,
+    /// and hands each value to `add`.
+    fn entries(
         &self,
         map: &mut serde_json::Map<String, Value>,
-        mut export: impl FnMut(&str, Value) -> PluginResult<()>,
+        mut add: impl FnMut(&str, Value) -> PluginResult<()>,
     ) -> PluginResult<()> {
-        if let Some(exports) = self.field::<serde_json::Map<String, Value>>(map, "exports")? {
-            for (name, value) in exports {
-                export(&name, value)?;
+        if let Some(entries) = self.field::<serde_json::Map<String, Value>>(map, "entries")? {
+            for (name, values) in entries {
+                let Value::Array(values) = values else {
+                    return Err(PluginError::new(format!(
+                        "hook `{}` returned entries for `{name}` that are {}, not a list",
+                        self.id,
+                        kind_of(&values)
+                    )));
+                };
+                for value in values {
+                    add(&name, value)?;
+                }
             }
         }
         Ok(())
@@ -341,11 +393,11 @@ impl InspectDocument for DynHook {
         let mut map = DynHook::run(self, params, ctx).await?;
         if map.contains_key("document") || map.contains_key("children") {
             return Err(PluginError::new(format!(
-                "hook `{}` writes no node kind, so it cannot return a document; return `metadata` and `exports`, or declare the nodes it writes",
+                "hook `{}` writes no node kind, so it cannot return a document; return `metadata` and `entries`, or declare the nodes it writes",
                 self.id
             )));
         }
-        self.check_keys(&map, &["metadata", "exports"])?;
+        self.check_keys(&map, &["metadata", "entries"])?;
         if let Some(metadata) =
             self.field::<serde_json::Map<String, Value>>(&mut map, "metadata")?
         {
@@ -353,7 +405,7 @@ impl InspectDocument for DynHook {
                 out.set_metadata(&key, value)?;
             }
         }
-        self.exports(&mut map, |name, value| out.export_value(name, value))?;
+        self.entries(&mut map, |name, value| out.add_value(name, value))?;
         let (diagnostics, dependencies) = self.common(&mut map)?;
         diagnostics.into_iter().for_each(|d| out.diagnostic(d));
         dependencies.into_iter().for_each(|p| out.depends_on(p));
@@ -375,7 +427,7 @@ impl RewriteDocument for DynHook {
             let bare = Value::Object(std::mem::take(&mut map));
             map.insert("document".into(), bare);
         }
-        self.check_keys(&map, &["document", "exports"])?;
+        self.check_keys(&map, &["document", "entries"])?;
         if let Some(mut new) = self.field::<Value>(&mut map, "document")? {
             if let Some(o) = new.as_object_mut() {
                 o.entry("source")
@@ -388,7 +440,7 @@ impl RewriteDocument for DynHook {
                 ))
             })?;
         }
-        self.exports(&mut map, |name, value| out.export_value(name, value))?;
+        self.entries(&mut map, |name, value| out.add_value(name, value))?;
         let (diagnostics, dependencies) = self.common(&mut map)?;
         diagnostics.into_iter().for_each(|d| out.diagnostic(d));
         dependencies.into_iter().for_each(|p| out.depends_on(p));
@@ -400,19 +452,13 @@ impl RunProject for DynHook {
     async fn run(&self, out: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
         let params = serde_json::json!({ "hook": self.id });
         let mut map = DynHook::run(self, params, ctx).await?;
-        self.check_keys(&map, &["exports", "documents", "files"])?;
-        self.exports(&mut map, |name, value| out.export_value(name, value))?;
+        self.check_keys(&map, &["entries", "documents"])?;
+        self.entries(&mut map, |name, value| out.add_value(name, value))?;
         for document in self
             .field::<Vec<Document>>(&mut map, "documents")?
             .unwrap_or_default()
         {
             out.document(document);
-        }
-        for file in self
-            .field::<Vec<OutputFile>>(&mut map, "files")?
-            .unwrap_or_default()
-        {
-            out.file(file);
         }
         let (diagnostics, dependencies) = self.common(&mut map)?;
         diagnostics.into_iter().for_each(|d| out.diagnostic(d));
@@ -445,6 +491,122 @@ where
         let f = f.clone();
         Box::pin(async move { f(value, ctx) })
     })
+}
+
+/// Reads a hook declaration given as a value (as a binding builds it):
+/// fails, naming the hook, if `reads` or `writes` is missing or not a list,
+/// or if an item in them is malformed.
+pub fn hook_decl(value: Value) -> Result<HookDecl, String> {
+    let id = value
+        .get("id")
+        .and_then(Value::as_str)
+        .map_or_else(|| "?".to_owned(), str::to_owned);
+    for key in ["reads", "writes"] {
+        match value.get(key) {
+            Some(Value::Array(_)) => {}
+            None | Some(Value::Null) => {
+                return Err(format!(
+                    "hook `{id}` must declare `{key}` (an empty list if it {key} nothing)"
+                ));
+            }
+            Some(other) => {
+                return Err(format!(
+                    "hook `{id}`: `{key}` is {}, not a list",
+                    kind_of(other)
+                ));
+            }
+        }
+    }
+    let decl: HookDecl = serde_json::from_value(value)
+        .map_err(|e| format!("hook `{id}`: invalid declaration: {e}"))?;
+    lsdocs_plugin_sdk::hooks::check_decl(&decl)?;
+    Ok(decl)
+}
+
+/// Checks one data item given as a value (e.g. `{"node": "heading"}`, or
+/// `{"collection": {"name": ..., "shape": ...}}`) and returns it.
+pub fn data_item(value: Value) -> Result<Data, String> {
+    let data: Data =
+        serde_json::from_value(value).map_err(|e| format!("invalid data item: {e}"))?;
+    lsdocs_plugin_sdk::hooks::check_data(&data)?;
+    Ok(data)
+}
+
+/// The names of the collections among `data`.
+pub fn collections_read(data: &[Data]) -> Vec<String> {
+    lsdocs_plugin_sdk::hooks::collections_read(data)
+}
+
+/// Delivers collections to `plugin` as the host does before a hook runs:
+/// `collections` maps each name to its entries, each
+/// `{"from", "source"?, "value"}` (`from` defaults to `"test"`).
+pub async fn deliver(plugin: &Plugin, ctx: &Context, collections: Value) -> Result<(), String> {
+    let collections: serde_json::Map<String, Value> = match collections {
+        Value::Null => return Ok(()),
+        v => serde_json::from_value(v).map_err(|e| format!("invalid collections: {e}"))?,
+    };
+    for (name, entries) in collections {
+        let Value::Array(entries) = entries else {
+            return Err(format!("the entries of `{name}` are not a list"));
+        };
+        let entries = entries
+            .into_iter()
+            .map(|mut e| {
+                if let Some(o) = e.as_object_mut() {
+                    o.entry("from").or_insert(Value::String("test".into()));
+                }
+                serde_json::from_value::<Entry>(e)
+                    .map_err(|e| format!("invalid entry in `{name}`: {e}"))
+            })
+            .collect::<Result<_, _>>()?;
+        plugin
+            .collection(CollectionParams { name, entries }, ctx)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Runs `plugin`'s hooks over `documents` as the host would (see
+/// `lsdocs_plugin_sdk::testing::run`) and returns
+/// `{"documents", "diagnostics", "collections"}`: the documents, the
+/// diagnostics the hooks reported (document hooks' by document, then
+/// project hooks'), and the entries written to each collection, stamped
+/// with `from` and `source`.
+pub async fn run(plugin: &Plugin, ctx: &Context, documents: Value) -> Result<Value, String> {
+    let documents: Vec<Document> =
+        serde_json::from_value(documents).map_err(|e| format!("invalid documents: {e}"))?;
+    let run = lsdocs_plugin_sdk::testing::run(plugin, ctx, documents)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut diagnostics: Vec<Diagnostic> = Vec::new();
+    let mut docs = Vec::new();
+    for (document, d) in &run.documents {
+        docs.push(document);
+        diagnostics.extend(d.iter().cloned());
+    }
+    diagnostics.extend(run.project_diagnostics.iter().cloned());
+    serde_json::to_value(serde_json::json!({
+        "documents": docs,
+        "diagnostics": diagnostics,
+        "collections": run.collections(),
+    }))
+    .map_err(|e| e.to_string())
+}
+
+/// The entries of the collection `name`, which the running hook (or the
+/// renderer) declares in its reads, as values: `{"from", "source"?,
+/// "value"}`.
+pub fn entries(ctx: &Context, name: &str) -> Result<Value, String> {
+    let entries = ctx.entries_value(name).map_err(|e| e.to_string())?;
+    serde_json::to_value(&*entries).map_err(|e| e.to_string())
+}
+
+/// Writes `bytes` to `path` in the session's stash and returns the file
+/// content naming it, `{"stash": path}`, for a file entry.
+pub fn stash_write(ctx: &Context, path: &str, bytes: &[u8]) -> Result<Value, String> {
+    let file = ctx.stash().write(path, bytes).map_err(|e| e.to_string())?;
+    serde_json::to_value(file).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -491,6 +653,9 @@ mod tests {
             version: "1.0.0".into(),
             max_concurrency: Some(1),
             config_files: Vec::new(),
+            builtins: Builtins::default(),
+            render_reads: Vec::new(),
+            render_writes: Vec::new(),
             parse: Some((
                 vec!["txt".into()],
                 // Returns just a document, without `source`.
@@ -514,7 +679,7 @@ mod tests {
     }
 
     fn decl(json: Value) -> HookDecl {
-        serde_json::from_value(json).unwrap()
+        hook_decl(json).unwrap()
     }
 
     #[test]
@@ -552,39 +717,114 @@ mod tests {
         assert_eq!(caps.max_concurrency, Some(1));
     }
 
-    /// A project hook in `assemble` writing files from the `pages` export:
-    /// one as text, one as bytes, and one with each page's render data.
+    /// A collection item: `name`, with entries shaped `shape`.
+    fn collection(name: &str, shape: Value) -> Value {
+        json!({"collection": {"name": name, "shape": shape}})
+    }
+
+    fn pages() -> Value {
+        collection(
+            "pages",
+            serde_json::to_value(lsdocs_plugin_sdk::protocol::pages_shape()).unwrap(),
+        )
+    }
+
+    fn files() -> Value {
+        collection(
+            "files",
+            serde_json::to_value(lsdocs_plugin_sdk::protocol::files_shape()).unwrap(),
+        )
+    }
+
+    /// A project hook in `assemble` writing files from the `pages`
+    /// collection: one with bytes, one in the stash.
     fn files_hook() -> (HookDecl, Handler) {
         (
-            decl(
+            hook_decl(
                 json!({"id": "files", "scope": "project", "stage": "assemble",
-                "reads": [{"export": "pages"}], "writes": []}),
-            ),
+                "reads": [pages()], "writes": [files()]}),
+            )
+            .unwrap(),
             handler(|_, ctx| {
-                let pages = ctx.read_value("pages").map_err(|e| e.to_string())?;
+                let pages = entries(&ctx, "pages")?;
                 let count = pages.as_array().map_or(0, Vec::len);
-                let data = pages[0]["data"].to_string();
-                Ok(json!({"files": [
-                    {"path": "pages.txt", "output": format!("{count} pages")},
-                    {"path": "raw.bin", "output": [0, 255]},
-                    {"path": "data.txt", "output": data},
-                ]}))
+                let stashed = stash_write(
+                    &ctx,
+                    "deep/list.txt",
+                    pages[0]["value"]["path"].as_str().unwrap().as_bytes(),
+                )?;
+                Ok(json!({"entries": {"files": [
+                    {"path": "pages.txt", "content": {"bytes": format!("{count} pages").into_bytes()}},
+                    {"path": "list.txt", "content": stashed},
+                ]}}))
             }),
         )
     }
 
     #[tokio::test]
-    async fn render_data_reaches_project_hooks() {
-        use lsdocs_plugin_sdk::protocol::{ExportParams, HookProjectParams, RenderedPage};
+    async fn project_hooks_read_pages_and_write_files() {
+        use lsdocs_plugin_sdk::protocol::{FileContent, FileEntry, HookProjectParams};
+        let stash = std::env::temp_dir().join(format!("lsdocs-dyn-stash-{}", std::process::id()));
         let plugin = DynamicPlugin {
-            render: Some((
-                vec!["txt".into()],
-                handler(|_, _| Ok(json!({"output": "x", "data": {"words": 1}}))),
-            )),
             hooks: vec![files_hook()],
             ..sample()
         }
         .into_plugin();
+        let ctx = Context::new(
+            Arc::new(Ignore),
+            &lsdocs_plugin_sdk::Setup::with_settings(
+                InitializeParams {
+                    stash: stash.to_string_lossy().into_owned(),
+                    ..InitializeParams::default()
+                },
+                Value::Null,
+            ),
+        );
+        deliver(
+            &plugin,
+            &ctx,
+            json!({"pages": [{"from": "lsdocs", "value": {"source": "a.txt", "path": "a.html", "metadata": {}}}]}),
+        )
+        .await
+        .unwrap();
+        let result = plugin
+            .hook_project(
+                HookProjectParams {
+                    hook: "files".into(),
+                },
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let files: Vec<FileEntry> = result.entries["files"]
+            .iter()
+            .map(|v| serde_json::from_value(v.clone()).unwrap())
+            .collect();
+        assert_eq!(files[0].path, "pages.txt");
+        assert_eq!(files[0].content, FileContent::Bytes(b"1 pages".to_vec()));
+        assert_eq!(files[1].content, FileContent::Stash("deep/list.txt".into()));
+        let written = std::fs::read(stash.join("deep/list.txt")).unwrap();
+        let _ = std::fs::remove_dir_all(&stash);
+        assert_eq!(written, b"a.html");
+    }
+
+    #[tokio::test]
+    async fn renderers_declare_and_write_collections() {
+        let words = collection("words", json!({"record": {"n": "integer"}}));
+        let plugin = DynamicPlugin {
+            render: Some((
+                vec!["txt".into()],
+                handler(|_, _| Ok(json!({"output": "x", "entries": {"words": [{"n": 1}]}}))),
+            )),
+            render_reads: vec![data_item(pages()).unwrap()],
+            render_writes: vec![data_item(words).unwrap()],
+            ..sample()
+        }
+        .into_plugin();
+        let caps = plugin.capabilities();
+        let render = caps.render.unwrap();
+        assert_eq!(collections_read(&render.reads), ["pages"]);
+        assert_eq!(collections_read(&render.writes), ["words"]);
         let ctx = ctx();
         let rendered = plugin
             .render(
@@ -596,45 +836,51 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(rendered.data, json!({"words": 1}));
-        let pages = vec![RenderedPage {
-            source: "a.txt".into(),
-            path: "a.txt".into(),
-            data: rendered.data,
-            ..RenderedPage::default()
-        }];
-        plugin
-            .export(
-                ExportParams {
-                    name: "pages".into(),
-                    value: serde_json::to_value(&pages).unwrap(),
+        assert_eq!(rendered.entries["words"], [json!({"n": 1})]);
+
+        // Entries for a collection it does not declare are an error.
+        let plugin = DynamicPlugin {
+            render: Some((
+                vec!["txt".into()],
+                handler(|_, _| Ok(json!({"output": "x", "entries": {"other": [1]}}))),
+            )),
+            ..sample()
+        }
+        .into_plugin();
+        let err = plugin
+            .render(
+                RenderParams {
+                    document: doc(),
+                    format: "txt".into(),
                 },
                 &ctx,
             )
             .await
-            .unwrap();
-        let result = plugin
-            .hook_project(
-                HookProjectParams {
-                    hook: "files".into(),
-                },
-                &ctx,
-            )
-            .await
-            .unwrap();
-        let files: Vec<(&str, &[u8])> = result
-            .files
-            .iter()
-            .map(|f| (f.path.as_str(), f.output.as_slice()))
-            .collect();
-        assert_eq!(
-            files,
-            [
-                ("pages.txt", &b"1 pages"[..]),
-                ("raw.bin", &[0, 255][..]),
-                ("data.txt", &br#"{"words":1}"#[..]),
-            ]
-        );
+            .unwrap_err();
+        assert!(err.message().contains("`other`"), "{err}");
+    }
+
+    #[test]
+    fn declarations_must_give_reads_and_writes() {
+        let err = hook_decl(
+            json!({"id": "toc", "scope": "document", "stage": "decorate",
+            "writes": []}),
+        )
+        .unwrap_err();
+        assert!(err.contains("hook `toc` must declare `reads`"), "{err}");
+        let err = hook_decl(
+            json!({"id": "toc", "scope": "document", "stage": "decorate",
+            "reads": [], "writes": {"node": "text"}}),
+        )
+        .unwrap_err();
+        assert!(err.contains("`writes` is a map, not a list"), "{err}");
+        let err = hook_decl(
+            json!({"id": "toc", "scope": "document", "stage": "decorate",
+            "reads": [{"node": "*"}], "writes": [{"metadata": "Bad Key"}]}),
+        )
+        .unwrap_err();
+        assert!(err.contains("hook `toc`"), "{err}");
+        assert!(data_item(json!({"collection": {"name": "bad name", "shape": "any"}})).is_err());
     }
 
     #[tokio::test]
@@ -721,36 +967,46 @@ mod tests {
         assert_eq!(err.message(), "boom");
     }
 
+    fn toc() -> Value {
+        collection("toc", json!("integer"))
+    }
+
     fn hooked() -> Plugin {
         DynamicPlugin {
             hooks: vec![
                 (
-                    decl(json!({"id": "toc", "scope": "document", "stage": "decorate",
-                        "reads": [{"node": "heading"}], "writes": [{"metadata": "toc"}, {"export": "toc"}]})),
+                    decl(
+                        json!({"id": "toc", "scope": "document", "stage": "decorate",
+                        "reads": [{"node": "heading"}], "writes": [{"metadata": "toc"}, toc()]}),
+                    ),
                     handler(|params, _| {
                         assert_eq!(params["hook"], "toc");
-                        Ok(json!({"metadata": {"toc": [1]}, "exports": {"toc": 1},
+                        Ok(json!({"metadata": {"toc": [1]}, "entries": {"toc": [1]},
                             "dependencies": ["a.txt"]}))
                     }),
                 ),
                 (
-                    decl(json!({"id": "bad", "scope": "document", "stage": "decorate",
-                        "writes": [{"metadata": "x"}]})),
+                    decl(
+                        json!({"id": "bad", "scope": "document", "stage": "decorate",
+                        "reads": [], "writes": [{"metadata": "x"}]}),
+                    ),
                     handler(|params, _| Ok(params["document"].clone())),
                 ),
                 (
-                    decl(json!({"id": "shout", "scope": "document", "stage": "structure",
-                        "writes": [{"node": "text"}]})),
+                    decl(
+                        json!({"id": "shout", "scope": "document", "stage": "structure",
+                        "reads": [{"node": "text"}], "writes": [{"node": "text"}]}),
+                    ),
                     // The bare document.
                     handler(|_, _| Ok(json!({"children": [{"type": "text", "value": "HI"}]}))),
                 ),
                 (
                     decl(json!({"id": "all", "scope": "project", "stage": "resolve",
-                        "reads": [{"export": "toc"}], "writes": [{"export": "all"}]})),
+                        "reads": [toc()], "writes": [collection("all", json!("any"))]})),
                     handler(|params, ctx| {
                         assert_eq!(params, json!({"hook": "all"}));
-                        let toc = ctx.read_value("toc").map_err(|e| e.to_string())?;
-                        Ok(json!({"exports": {"all": *toc}}))
+                        let toc = entries(&ctx, "toc")?;
+                        Ok(json!({"entries": {"all": [toc]}}))
                     }),
                 ),
             ],
@@ -768,7 +1024,7 @@ mod tests {
 
     #[tokio::test]
     async fn hooks_are_declared_and_run_by_what_they_write() {
-        use lsdocs_plugin_sdk::protocol::{ExportParams, HookDocumentParams, HookProjectParams};
+        use lsdocs_plugin_sdk::protocol::{HookDocumentParams, HookProjectParams};
         let plugin = hooked();
         let caps = plugin.capabilities();
         let ids: Vec<_> = caps.hooks.iter().map(|h| h.id.as_str()).collect();
@@ -781,7 +1037,7 @@ mod tests {
         let toc = plugin.hook_document(run("toc"), &ctx).await.unwrap();
         assert!(toc.document.is_none());
         assert_eq!(toc.metadata.unwrap()["toc"], json!([1]));
-        assert_eq!(toc.exports["toc"], json!(1));
+        assert_eq!(toc.entries["toc"], [json!(1)]);
         assert_eq!(toc.dependencies, ["a.txt"]);
 
         // An inspect hook cannot return a document, and the error names it.
@@ -793,26 +1049,68 @@ mod tests {
         let shout = plugin.hook_document(run("shout"), &ctx).await.unwrap();
         assert_eq!(shout.document.unwrap().children, [text("HI")]);
 
-        // Project hooks read delivered exports.
-        plugin
-            .export(
-                ExportParams {
-                    name: "toc".into(),
-                    value: json!({"a.txt": 1}),
-                },
-                &ctx,
-            )
-            .await
-            .unwrap();
+        // Project hooks read delivered collections.
+        deliver(
+            &plugin,
+            &ctx,
+            json!({"toc": [{"source": "a.txt", "value": 1}]}),
+        )
+        .await
+        .unwrap();
         let all = plugin
             .hook_project(HookProjectParams { hook: "all".into() }, &ctx)
             .await
             .unwrap();
-        assert_eq!(all.exports["all"], json!({"a.txt": 1}));
+        assert_eq!(
+            all.entries["all"],
+            [json!([{"from": "test", "source": "a.txt", "value": 1}])]
+        );
         let setup = plugin.setup(&InitializeParams::default()).unwrap();
         assert_eq!(
             plugin.capabilities_for(&setup).defines.nodes[0].name,
             "custom:x"
+        );
+    }
+
+    #[tokio::test]
+    async fn run_answers_with_documents_diagnostics_and_collections() {
+        let shape = json!({"record": {"n": "integer"}});
+        let plugin = DynamicPlugin {
+            hooks: vec![
+                (
+                    decl(json!({"id": "count", "scope": "document", "stage": "resolve",
+                        "reads": [], "writes": [collection("counts", shape.clone())]})),
+                    handler(|params, _| {
+                        let n = params["document"]["children"].as_array().map_or(0, Vec::len);
+                        Ok(json!({"entries": {"counts": [{"n": n}]}}))
+                    }),
+                ),
+                (
+                    decl(json!({"id": "sum", "scope": "project", "stage": "resolve",
+                        "reads": [collection("counts", shape)], "writes": []})),
+                    handler(|_, ctx| {
+                        let counts = entries(&ctx, "counts")?;
+                        let total: u64 = counts
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|e| e["value"]["n"].as_u64().unwrap())
+                            .sum();
+                        Ok(json!({"diagnostics": [{"severity": "info", "message": total.to_string()}]}))
+                    }),
+                ),
+            ],
+            ..sample()
+        }
+        .into_plugin();
+        let mut b = Document::new("b.txt");
+        b.children.extend([text("x"), text("y")]);
+        let run = run(&plugin, &ctx(), json!([doc(), b])).await.unwrap();
+        assert_eq!(run["documents"].as_array().unwrap().len(), 2);
+        assert_eq!(run["diagnostics"][0]["message"], "3");
+        assert_eq!(
+            run["collections"]["counts"][1],
+            json!({"from": "dyn", "source": "b.txt", "value": {"n": 2}})
         );
     }
 }

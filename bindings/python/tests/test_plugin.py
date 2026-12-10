@@ -7,18 +7,26 @@ import time
 import pytest
 
 from lsdocs_plugin import (
-    ANY,
+    ALL_NODES,
     DOCUMENTS,
+    FILES,
+    PAGES,
     PROTOCOL_VERSION,
+    Collection,
     Custom,
-    Export,
+    Directive,
     Metadata,
     Node,
     Plugin,
+    Role,
     Scope,
     Stage,
     testing,
 )
+
+# A rewrite hook that may change any node, for tests about handlers.
+REWRITE = {"reads": [], "writes": [ALL_NODES]}
+COUNTS = Collection("counts", {"record": {"n": "integer"}})
 
 
 def text(value):
@@ -33,19 +41,19 @@ def make_plugin():
         # Bare document shorthand, without `source`.
         return {"children": [text(line) for line in params["text"].splitlines()]}
 
-    @plugin.hook("count", scope=Scope.DOCUMENT, stage=Stage.STRUCTURE, writes=[Export("counts")])
+    @plugin.hook("count", scope=Scope.DOCUMENT, stage=Stage.STRUCTURE, reads=[], writes=[COUNTS])
     def count(params, ctx):
-        return {"exports": {"counts": len(params["document"]["children"])}}
+        return {"entries": {"counts": [{"n": len(params["document"]["children"])}]}}
 
     @plugin.hook(
         "shout",
         scope=Scope.DOCUMENT,
         stage=Stage.DECORATE,
-        reads=[Node.TEXT, Export("counts")],
+        reads=[Node.TEXT, COUNTS],
         writes=[Node.TEXT],
     )
     def shout(params, ctx):
-        ctx.info(f"shouting with {ctx.export(Export('counts'))!r}")
+        ctx.info(f"shouting with {[e['value']['n'] for e in ctx.entries(COUNTS)]!r}")
         doc = params["document"]
         for node in doc["children"]:
             node["value"] = node["value"].upper()
@@ -97,12 +105,13 @@ def test_parse_shorthand_fills_in_the_document():
 def test_inspect_then_rewrite():
     plugin = make_plugin()
     counted, _ = testing.hook_document(plugin, "count", doc("a", "b"))
-    assert counted == {"exports": {"counts": 2}}
+    assert counted == {"entries": {"counts": [{"n": 2}]}}
 
-    result, events = testing.hook_document(plugin, "shout", doc("a", "b"), exports={"counts": {"a.txt": 2}})
+    counts = {"counts": [{"source": "a.txt", "value": {"n": 2}}]}
+    result, events = testing.hook_document(plugin, "shout", doc("a", "b"), collections=counts)
     assert [n["value"] for n in result["document"]["children"]] == ["A", "B"]
     assert result["diagnostics"] == [{"severity": "hint", "message": "shouted"}]
-    assert events == [{"kind": "log", "level": "info", "message": "shouting with {'a.txt': 2}"}]
+    assert events == [{"kind": "log", "level": "info", "message": "shouting with [2]"}]
 
 
 def test_render_strings_and_bytes():
@@ -114,35 +123,140 @@ def test_render_strings_and_bytes():
     assert result == {"output": b"hi\x00\xff", "extension": "dat"}
 
 
-def test_project_hook_returns_extra_files():
+def test_project_hook_writes_files_from_pages(tmp_path):
     plugin = make_plugin()
 
-    @plugin.hook("files", scope=Scope.PROJECT, stage=Stage.ASSEMBLE, reads=[Export("pages")], writes=[])
+    @plugin.hook("files", scope=Scope.PROJECT, stage=Stage.ASSEMBLE, reads=[PAGES], writes=[FILES])
     async def site_files(params, ctx):
-        paths = [page["path"] for page in ctx.export(Export("pages"))]
-        # Outputs may be str or bytes.
+        paths = [e["value"]["path"] for e in ctx.entries(PAGES)]
+        # File content is bytes, or a file in the stash.
         return {
-            "files": [
-                {"path": "index.txt", "output": "\n".join(paths)},
-                {"path": "raw.bin", "output": b"\x00\xff"},
-            ]
+            "entries": {
+                "files": [
+                    {"path": "index.txt", "content": ctx.stash.write("lists/index.txt", "\n".join(paths).encode())},
+                    {"path": "raw.bin", "content": {"bytes": b"\x00\xff"}},
+                ]
+            }
         }
 
     assert plugin.capabilities["hooks"][-1]["id"] == "files"
-    pages = [{"source": "a.txt", "path": "a.txt"}, {"source": "b.txt", "path": "b.txt"}]
-    result, _ = testing.hook_project(plugin, "files", exports={"pages": pages})
+    pages = [
+        {"from": "lsdocs", "value": {"source": s, "path": s.replace(".txt", ".html"), "metadata": {}}}
+        for s in ("a.txt", "b.txt")
+    ]
+    result, _ = testing.hook_project(plugin, "files", collections={"pages": pages}, stash=str(tmp_path))
     assert result == {
-        "files": [
-            {"path": "index.txt", "output": b"a.txt\nb.txt"},
-            {"path": "raw.bin", "output": b"\x00\xff"},
-        ]
+        "entries": {
+            "files": [
+                {"path": "index.txt", "content": {"stash": "lists/index.txt"}},
+                {"path": "raw.bin", "content": {"bytes": [0, 255]}},
+            ]
+        }
+    }
+    assert (tmp_path / "lists" / "index.txt").read_bytes() == b"a.html\nb.html"
+
+
+def test_stash_paths_stay_inside(tmp_path):
+    plugin = Plugin("p")
+
+    @plugin.hook("t", scope=Scope.PROJECT, stage=Stage.ASSEMBLE, reads=[], writes=[])
+    def write(params, ctx):
+        assert ctx.stash.dir == str(tmp_path)
+        assert ctx.stash.read(ctx.stash.write("a.txt", b"x")) == b"x"
+        ctx.stash.write("../escape.txt", b"x")
+
+    with pytest.raises(RuntimeError, match="not a relative path inside the stash"):
+        testing.hook_project(plugin, "t", stash=str(tmp_path))
+
+
+def test_collection_round_trip():
+    p = Plugin("t", "0.1.0")
+    shape = {"record": {"n": "integer"}}
+
+    @p.hook(
+        "count",
+        scope=Scope.DOCUMENT,
+        stage=Stage.RESOLVE,
+        reads=[],
+        writes=[{"collection": {"name": "counts", "shape": shape}}],
+    )
+    def count(params, ctx):
+        return {"entries": {"counts": [{"n": len(params["document"]["children"])}]}}
+
+    @p.hook(
+        "sum",
+        scope=Scope.PROJECT,
+        stage=Stage.RESOLVE,
+        reads=[{"collection": {"name": "counts", "shape": shape}}],
+        writes=[],
+    )
+    def total(params, ctx):
+        n = sum(e["value"]["n"] for e in ctx.entries("counts"))
+        return {"diagnostics": [{"severity": "info", "message": str(n)}]}
+
+    a = {"source": "a.md", "children": [text("x"), text("y")]}
+    b = {"source": "b.md", "children": [text("x"), text("y"), text("z")]}
+    run = testing.run(p, [a, b])
+    assert run.diagnostics[-1]["message"] == "5"
+    assert run.entries("counts")[1] == {"from": "t", "source": "b.md", "value": {"n": 3}}
+    assert [d["source"] for d in run.documents] == ["a.md", "b.md"]
+
+
+def test_missing_writes_is_an_error():
+    plugin = Plugin("p")
+    with pytest.raises(ValueError, match="hook `toc` must declare `writes`"):
+        plugin.hook("toc", scope=Scope.DOCUMENT, stage=Stage.DECORATE, reads=[Node.HEADING])
+    with pytest.raises(ValueError, match="hook `toc` must declare `reads`"):
+        plugin.hook("toc", scope=Scope.DOCUMENT, stage=Stage.DECORATE, writes=[])
+
+
+def test_is_unread_is_false_until_initialized():
+    plugin = Plugin("p")
+
+    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE, reads=[], writes=[COUNTS])
+    def count(params, ctx):
+        assert ctx.is_unread(COUNTS) is False
+        assert ctx.is_unread("counts") is False
+        return None
+
+    testing.hook_document(plugin, "t", doc())
+
+
+def test_renderers_read_and_write_collections():
+    plugin = Plugin("r")
+    words = Collection("words", "integer")
+
+    @plugin.render(formats=["txt"], reads=[PAGES], writes=[words])
+    def render(params, ctx):
+        n = len(ctx.entries(PAGES))
+        return {"output": f"{n} pages", "entries": {"words": [n]}}
+
+    caps = plugin.capabilities["render"]
+    assert caps["reads"] == [PAGES._data]
+    assert caps["writes"] == [words._data]
+    result, _ = testing.render(plugin, doc(), "txt", collections={"pages": []})
+    assert result == {"output": b"0 pages", "extension": "txt", "entries": {"words": [0]}}
+    with pytest.raises(ValueError, match="collection"):
+        plugin.render(formats=["txt"], reads=[Node.TEXT])(render)
+
+
+def test_parsers_declare_builtins():
+    plugin = Plugin("rst")
+
+    @plugin.parse(extensions=["rst"], directives=[{"name": "note", "content": "blocks"}], roles=[{"name": "ref"}])
+    def parse(params, ctx):
+        return {"children": []}
+
+    assert plugin.capabilities["parse"]["builtins"] == {
+        "directives": [{"name": "note", "content": "blocks"}],
+        "roles": [{"name": "ref"}],
     }
 
 
 def test_context_settings_progress_and_diagnostics():
     plugin = Plugin("ctx")
 
-    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE)
+    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE, **REWRITE)
     def apply(params, ctx):
         ctx.progress("halfway", 50)
         ctx.diagnostic({"severity": "warning", "message": "careful", "code": "x"})
@@ -160,7 +274,7 @@ def test_context_settings_progress_and_diagnostics():
 def test_exceptions_carry_their_traceback():
     plugin = Plugin("broken")
 
-    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE)
+    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE, **REWRITE)
     def apply(params, ctx):
         raise ValueError("no good")
 
@@ -175,7 +289,7 @@ def test_exceptions_carry_their_traceback():
 def test_invalid_results_are_reported():
     plugin = Plugin("bad")
 
-    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE)
+    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE, **REWRITE)
     def apply(params, ctx):
         return {"document": "not a document"}
 
@@ -186,7 +300,7 @@ def test_invalid_results_are_reported():
 def test_unsupported_values_are_rejected():
     plugin = Plugin("bad")
 
-    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE)
+    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE, **REWRITE)
     def apply(params, ctx):
         return {"document": object()}
 
@@ -197,7 +311,7 @@ def test_unsupported_values_are_rejected():
 def test_bad_log_level():
     plugin = Plugin("bad")
 
-    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE)
+    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE, **REWRITE)
     def apply(params, ctx):
         ctx.log("loud", "x")
 
@@ -216,12 +330,12 @@ def test_async_handlers_in_every_phase():
         await asyncio.sleep(0)
         return {"children": [text(params["text"])]}
 
-    @plugin.hook("count", scope=Scope.DOCUMENT, stage=Stage.STRUCTURE, writes=[Metadata("n")])
+    @plugin.hook("count", scope=Scope.DOCUMENT, stage=Stage.STRUCTURE, reads=[], writes=[Metadata("n")])
     async def count(params, ctx):
         await asyncio.sleep(0)
         return {"metadata": {"n": "counted"}}
 
-    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE)
+    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE, **REWRITE)
     async def apply(params, ctx):
         await asyncio.sleep(0.01)
         ctx.info("from a coroutine")
@@ -244,7 +358,7 @@ def test_one_loop_is_shared_across_calls():
     loops = []
     state = {}
 
-    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE)
+    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE, **REWRITE)
     async def apply(params, ctx):
         loops.append(asyncio.get_running_loop())
         # A loop-bound object created in one call must work in the next.
@@ -264,7 +378,7 @@ def test_sync_handlers_returning_awaitables_are_awaited():
     async def later(document):
         return document
 
-    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE)
+    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE, **REWRITE)
     def apply(params, ctx):
         return later(params["document"])
 
@@ -274,7 +388,7 @@ def test_sync_handlers_returning_awaitables_are_awaited():
 def test_async_exceptions_carry_their_traceback():
     plugin = Plugin("broken-async")
 
-    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE)
+    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE, **REWRITE)
     async def apply(params, ctx):
         await asyncio.sleep(0)
         raise KeyError("missing")
@@ -289,7 +403,7 @@ def test_async_exceptions_carry_their_traceback():
 def test_async_calls_overlap_and_release_the_gil():
     plugin = Plugin("overlap", max_concurrency=2)
 
-    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE)
+    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE, **REWRITE)
     async def apply(params, ctx):
         await asyncio.sleep(0.3)
         return params["document"]
@@ -358,7 +472,7 @@ def test_every_kind_of_data_and_ordering_is_declared():
         "all",
         scope=Scope.PROJECT,
         stage=Stage.ASSEMBLE,
-        reads=[Custom("mermaid"), Export("pages"), ANY],
+        reads=[Custom("mermaid"), Directive("note"), Role("py:*"), PAGES, {"node": "*"}],
         writes=[DOCUMENTS],
         before=["q/*"],
         after=["q/x"],
@@ -366,7 +480,7 @@ def test_every_kind_of_data_and_ordering_is_declared():
     def run(params, ctx):
         return None
 
-    @plugin.hook("open", scope=Scope.DOCUMENT, stage=Stage.STRUCTURE)
+    @plugin.hook("open", scope=Scope.DOCUMENT, stage=Stage.STRUCTURE, reads=[], writes=[])
     def open_(params, ctx):
         return None
 
@@ -375,13 +489,19 @@ def test_every_kind_of_data_and_ordering_is_declared():
         "id": "all",
         "scope": "project",
         "stage": "assemble",
-        "reads": [{"node": "custom:mermaid"}, {"export": "pages"}, {"any": {}}],
+        "reads": [
+            {"node": "custom:mermaid"},
+            {"directive": "note"},
+            {"role": "py:*"},
+            PAGES._data,
+            {"node": "*"},
+        ],
         "writes": [{"documents": {}}],
         "before": ["q/*"],
         "after": ["q/x"],
     }
-    # Left out: reads and writes mean anything.
-    assert open_decl == {"id": "open", "scope": "document", "stage": "structure"}
+    # Empty lists: it reads and writes nothing.
+    assert open_decl == {"id": "open", "scope": "document", "stage": "structure", "reads": [], "writes": []}
 
 
 def test_node_kinds_come_from_the_sdk():
@@ -391,7 +511,14 @@ def test_node_kinds_come_from_the_sdk():
 
 
 def test_bad_names_are_value_errors():
-    for bad in (lambda: Metadata(""), lambda: Export("a b"), lambda: Custom("")):
+    bad_items = (
+        lambda: Metadata(""),
+        lambda: Collection("a b"),
+        lambda: Custom(""),
+        lambda: Role("py*"),
+        lambda: Directive(""),
+    )
+    for bad in bad_items:
         with pytest.raises(ValueError):
             bad()
 
@@ -399,31 +526,32 @@ def test_bad_names_are_value_errors():
 def test_reads_must_be_data():
     plugin = Plugin("p")
     with pytest.raises(TypeError):
-        plugin.hook("x", scope=Scope.DOCUMENT, stage=Stage.DECORATE, reads=["heading"])
+        plugin.hook("x", scope=Scope.DOCUMENT, stage=Stage.DECORATE, reads=["heading"], writes=[])
 
 
-def test_inspect_hook_returns_metadata_and_exports():
+def test_inspect_hook_returns_metadata_and_entries():
     plugin = Plugin("p")
 
     @plugin.hook(
         "toc",
         scope=Scope.DOCUMENT,
         stage=Stage.DECORATE,
-        writes=[Metadata("toc"), Metadata("old"), Export("headings")],
+        reads=[],
+        writes=[Metadata("toc"), Metadata("old"), Collection("headings", "integer")],
     )
     def toc(params, ctx):
         assert params["hook"] == "toc"
         n = len(params["document"]["children"])
         return {
             "metadata": {"toc": [n], "old": None},
-            "exports": {"headings": n},
+            "entries": {"headings": [n]},
             "dependencies": ["x.txt"],
         }
 
     # No node kind written, so it is an inspect hook.
     result, _ = testing.hook_document(plugin, "toc", doc("a", "b"))
     assert result["metadata"] == {"toc": [2], "old": None}
-    assert result["exports"] == {"headings": 2}
+    assert result["entries"] == {"headings": [2]}
     assert result["dependencies"] == ["x.txt"]
     assert "document" not in result
 
@@ -431,7 +559,7 @@ def test_inspect_hook_returns_metadata_and_exports():
 def test_inspect_hook_cannot_return_a_document():
     plugin = Plugin("p")
 
-    @plugin.hook("toc", scope=Scope.DOCUMENT, stage=Stage.DECORATE, writes=[Metadata("toc")])
+    @plugin.hook("toc", scope=Scope.DOCUMENT, stage=Stage.DECORATE, reads=[], writes=[Metadata("toc")])
     def toc(params, ctx):
         return params["document"]
 
@@ -442,18 +570,25 @@ def test_inspect_hook_cannot_return_a_document():
 def test_undeclared_writes_are_errors():
     plugin = Plugin("p")
 
-    @plugin.hook("toc", scope=Scope.DOCUMENT, stage=Stage.DECORATE, writes=[Metadata("toc")])
+    @plugin.hook("toc", scope=Scope.DOCUMENT, stage=Stage.DECORATE, reads=[], writes=[Metadata("toc")])
     def toc(params, ctx):
         return {"metadata": {"other": 1}}
 
     with pytest.raises(RuntimeError, match="other"):
         testing.hook_document(plugin, "toc", doc("a"))
 
+    @plugin.hook("more", scope=Scope.DOCUMENT, stage=Stage.DECORATE, reads=[], writes=[])
+    def more(params, ctx):
+        return {"entries": {"undeclared": [1]}}
+
+    with pytest.raises(RuntimeError, match="undeclared"):
+        testing.hook_document(plugin, "more", doc("a"))
+
 
 def test_rewrite_hook_returns_the_document():
     plugin = Plugin("p")
 
-    @plugin.hook("shout", scope=Scope.DOCUMENT, stage=Stage.DECORATE, writes=[Node.TEXT])
+    @plugin.hook("shout", scope=Scope.DOCUMENT, stage=Stage.DECORATE, reads=[Node.TEXT], writes=[Node.TEXT])
     def shout(params, ctx):
         document = params["document"]
         for node in document["children"]:
@@ -464,40 +599,41 @@ def test_rewrite_hook_returns_the_document():
     assert result["document"]["children"] == [text("A")]
 
 
-def test_project_hook_reads_exports_through_the_context():
+def test_project_hook_reads_entries_through_the_context():
     plugin = Plugin("p")
+    headings = Collection("headings", "integer")
 
     @plugin.hook(
         "tree",
         scope=Scope.PROJECT,
         stage=Stage.RESOLVE,
-        reads=[Export("headings")],
-        writes=[Export("tree")],
+        reads=[headings],
+        writes=[Collection("tree", {"list": "string"})],
     )
     def tree(params, ctx):
         assert params == {"hook": "tree"}
-        headings = ctx.export(Export("headings"))
-        return {"exports": {"tree": sorted(headings)}}
+        return {"entries": {"tree": [sorted(e["source"] for e in ctx.entries(headings))]}}
 
-    result, _ = testing.hook_project(plugin, "tree", exports={"headings": {"b.txt": 1, "a.txt": 2}})
-    assert result["exports"] == {"tree": ["a.txt", "b.txt"]}
+    delivered = {"headings": [{"source": "b.txt", "value": 1}, {"source": "a.txt", "value": 2}]}
+    result, _ = testing.hook_project(plugin, "tree", collections=delivered)
+    assert result["entries"] == {"tree": [["a.txt", "b.txt"]]}
 
 
-def test_reading_an_undeclared_export_fails():
+def test_reading_an_undeclared_collection_fails():
     plugin = Plugin("p")
 
-    @plugin.hook("tree", scope=Scope.PROJECT, stage=Stage.RESOLVE, writes=[])
+    @plugin.hook("tree", scope=Scope.PROJECT, stage=Stage.RESOLVE, reads=[], writes=[])
     def tree(params, ctx):
-        ctx.export(Export("headings"))
+        ctx.entries("headings")
 
     with pytest.raises(RuntimeError, match="headings"):
-        testing.hook_project(plugin, "tree", exports={"headings": {}})
+        testing.hook_project(plugin, "tree", collections={"headings": []})
 
 
 def test_async_hooks_run():
     plugin = Plugin("p")
 
-    @plugin.hook("toc", scope=Scope.DOCUMENT, stage=Stage.DECORATE, writes=[Metadata("n")])
+    @plugin.hook("toc", scope=Scope.DOCUMENT, stage=Stage.DECORATE, reads=[], writes=[Metadata("n")])
     async def toc(params, ctx):
         await asyncio.sleep(0)
         return {"metadata": {"n": 1}}

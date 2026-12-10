@@ -1,4 +1,4 @@
-import type { Document, Plugin, ProjectInfo, SiteInfo } from './index'
+import type { Diagnostic, Document, Entry, Plugin, ProjectInfo, SiteInfo } from './index'
 
 export interface CallOptions {
   project?: ProjectInfo
@@ -7,8 +7,26 @@ export interface CallOptions {
   settings?: unknown
   /** `ctx.config`. */
   config?: { dir: string; name: string }
-  /** For hooks: the values the host delivers before the hook runs, by export name. */
-  exports?: Record<string, unknown>
+  /**
+   * The entries the host delivers before the call, by collection name
+   * (`from` defaults to `"test"`).
+   */
+  collections?: Record<string, Array<Partial<Entry> & { value: unknown }>>
+  /** The session's stash directory (`ctx.stash.dir`). */
+  stash?: string
+}
+
+/** What `run` produced. */
+export interface Run {
+  /** The documents after every hook, generated ones included. */
+  documents: Document[]
+  /** The diagnostics the hooks reported: document hooks' by document, then project hooks'. */
+  diagnostics: Diagnostic[]
+  /** The entries written to each collection. */
+  collections: Record<string, Entry[]>
+  events: Event[]
+  /** The entries written to the collection `name`. */
+  entries(name: string): Entry[]
 }
 
 export interface Event {
@@ -34,7 +52,16 @@ export declare function render(
   format?: string,
   options?: CallOptions,
 ): Promise<Reply<{ output: Buffer; extension: string }>>
-/** Runs the document hook `hook` on `document`; the result is the protocol's (`document`, `metadata`, `exports`, ...). */
+/** Runs the document hook `hook` on `document`; the result is the protocol's (`document`, `metadata`, `entries`, ...). */
 export declare function hookDocument(plugin: Plugin, hook: string, document: Document, options?: CallOptions): Promise<Reply>
-/** Runs the project hook `hook`; give the exports it reads as `options.exports`. */
+/** Runs the project hook `hook`; give the collections it reads as `options.collections`. */
 export declare function hookProject(plugin: Plugin, hook: string, options?: CallOptions): Promise<Reply>
+/**
+ * Runs every hook over `documents` as the host would, delivering
+ * collections between them (`assemble` hooks do not run).
+ */
+export declare function run(
+  plugin: Plugin,
+  documents: Document[],
+  options?: Omit<CallOptions, 'collections'>,
+): Promise<Run>

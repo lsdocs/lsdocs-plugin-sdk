@@ -8,7 +8,7 @@
  *     const plugin = definePlugin({ name: 'shout', version: '0.1.0' })
  *
  *     plugin.hook(
- *       { id: 'shout', scope: Scope.DOCUMENT, stage: Stage.DECORATE, writes: [Node.TEXT] },
+ *       { id: 'shout', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [Node.TEXT], writes: [Node.TEXT] },
  *       (params, ctx) => {
  *         for (const node of params.document.children) {
  *           if (node.type === 'text') node.value = node.value.toUpperCase()
@@ -19,15 +19,19 @@
  *
  *     if (require.main === module) plugin.serve()
  *
- * A hook declares what it reads and writes. Its handler gets `{ hook,
- * document }` (a project hook only `{ hook }`) and a context, and returns
- * its result, or a Promise of it: a document hook that writes no node kind
- * (nor `ANY`) returns `{ metadata, exports }` (a `null` metadata value
- * removes the key; returning a document is an error); one that writes a node
- * kind or `ANY` (or leaves `writes` out) returns the changed document, alone
- * or under `document`; a project hook returns `{ exports, documents, files }`.
- * Any of them may add `diagnostics` and `dependencies`. `ctx.export(handle)`
- * reads an export the hook declares in `reads`, as delivered.
+ * A hook declares what it reads and writes, always (`[]` for nothing). Its
+ * handler gets `{ hook, document }` (a project hook only `{ hook }`) and a
+ * context, and returns its result, or a Promise of it: a document hook
+ * that writes no node kind returns `{ metadata, entries }` (a `null`
+ * metadata value removes the key; returning a document is an error); one
+ * that writes a node kind returns the changed document, alone or under
+ * `document`; a project hook returns `{ entries, documents }`. Any of them
+ * may add `diagnostics` and `dependencies`. `entries` maps each
+ * `Collection` the hook writes to a list of values; `ctx.entries(handle)`
+ * reads one it declares in `reads` (`{ from, source, value }` each). A
+ * plugin writes a file into the site with an entry in `FILES` whose
+ * `content` is `{ bytes }` or a file it wrote to its stash
+ * (`ctx.stash.write(path, data)`).
  *
  * Shorthand results: `parse` may return just the document, `render` a string
  * or bytes (taken as `output`). The protocol itself is handled in Rust.
@@ -38,12 +42,14 @@ const native = require('./native.js')
 const LEVELS = new Set(['error', 'warn', 'info', 'debug', 'trace'])
 
 /** Builds the context passed to handlers; events are recorded in `events`. */
-function makeContext(project, site, settings, config, events, exports) {
+function makeContext(input, events) {
+  const { project, site, settings, config, collections, unread = [], stash } = input
   return {
     project,
     site,
     settings,
     config,
+    stash: makeStash(stash ?? null),
     log(level, message) {
       if (!LEVELS.has(level)) {
         throw new Error(`unknown log level ${JSON.stringify(level)}`)
@@ -67,15 +73,39 @@ function makeContext(project, site, settings, config, events, exports) {
     diagnostic(diagnostic) {
       events.push({ kind: 'diagnostics', diagnostics: [diagnostic] })
     },
-    export(handle) {
-      const name = handle && handle.export
-      if (typeof name !== 'string') throw new TypeError('expected an Export')
-      const { values = {}, unavailable = {} } = exports || {}
+    entries(handle) {
+      const name = collectionName(handle)
+      const { values = {}, unavailable = {} } = collections || {}
       if (Object.hasOwn(values, name)) return values[name]
       if (Object.hasOwn(unavailable, name)) throw new Error(unavailable[name])
-      throw new Error(`the export \`${name}\` is not declared in the hook's reads`)
+      throw new Error(`the collection \`${name}\` is not declared in the hook's reads`)
+    },
+    isUnread(handle) {
+      return unread.includes(collectionName(handle))
     },
   }
+}
+
+/** The name of a collection given as a `Collection` or a string. */
+function collectionName(handle) {
+  const name = typeof handle === 'string' ? handle : handle?.collection?.name
+  if (typeof name !== 'string') throw new TypeError('expected a Collection or a collection name')
+  return name
+}
+
+/** The plugin's stash (its directory for files it makes), for the context. */
+function makeStash(dir) {
+  return Object.freeze({
+    dir,
+    write(path, data) {
+      if (dir === null) throw new Error('this session has no stash directory')
+      const bytes = typeof data === 'string' ? Buffer.from(data) : Buffer.from(data)
+      return JSON.parse(native.stashWrite(dir, path, bytes))
+    },
+    read(file) {
+      return native.stashRead(dir ?? undefined, toJson(file))
+    },
+  })
 }
 
 /** JSON with bytes (Buffer, Uint8Array) as arrays of byte values. */
@@ -93,10 +123,10 @@ function wrap(handler) {
     throw new TypeError('handler must be a function')
   }
   return async (input) => {
-    const { params, project, site, settings, config, exports } = JSON.parse(input)
+    const parsed = JSON.parse(input)
     const events = []
     try {
-      const result = await handler(params, makeContext(project, site, settings, config, events, exports))
+      const result = await handler(parsed.params, makeContext(parsed, events))
       return toJson({ result: result === undefined ? null : result, events })
     } catch (err) {
       const error = err instanceof Error ? err.stack || String(err) : String(err)
@@ -138,43 +168,63 @@ const Node = Object.freeze(
   Object.fromEntries(native.nodeKinds().map((kind) => [kind.toUpperCase(), Object.freeze({ node: kind })])),
 )
 
+/** A data item, checked by the SDK. */
+function item(data) {
+  checked(() => native.checkData(JSON.stringify(data)))
+  return Object.freeze(data)
+}
+
 /** A plugin-defined node kind (`custom:<kind>`). */
 function custom(kind) {
-  const name = `custom:${kind}`
-  checked(() => native.checkData('node', name))
-  return Object.freeze({ node: name })
+  return item({ node: `custom:${kind}` })
+}
+
+/** A directive's node (`directive:<name>`), as a parser builds it. */
+function directive(name) {
+  return item({ directive: name })
+}
+
+/** A role's node (`role:<name>`); `"py:*"` stands for every role of the `py` domain. */
+function role(name) {
+  return item({ role: name })
 }
 
 /** A document metadata key. */
 function metadata(key) {
-  checked(() => native.checkData('metadata', key))
-  return Object.freeze({ metadata: key })
+  return item({ metadata: key })
 }
 
 /**
- * A named export: what a hook writes for other hooks to read. A document
- * hook writes one value per document, a project hook one value; a hook that
- * reads it gets it with `ctx.export(handle)`.
+ * A named collection: entries hooks write for others to read, each fitting
+ * `shape` (the protocol's shape as JSON: `'string'`, `{ list: 'integer' }`,
+ * `{ record: { title: 'string', n: { optional: 'integer' } } }`, ...). A
+ * writer declares the shape it writes and a reader the shape it reads; the
+ * host checks that they fit. Read it with `ctx.entries(handle)`.
  */
-class Export {
-  constructor(name) {
-    checked(() => native.checkData('export', name))
-    this.export = name
+class Collection {
+  constructor(name, shape = 'any') {
+    this.collection = Object.freeze({ name, shape })
+    checked(() => native.checkData(JSON.stringify(this)))
     Object.freeze(this)
   }
 }
 
-/** Anything: as a read, every other hook's data; as a write, anything. */
-const ANY = Object.freeze({ any: Object.freeze({}) })
+/** Every node kind: as a write, the hook may change any node. */
+const ALL_NODES = Object.freeze({ node: '*' })
 /** The set of documents itself (a project hook that generates documents). */
 const DOCUMENTS = Object.freeze({ documents: Object.freeze({}) })
+const shapes = JSON.parse(native.hostShapes())
+/** The host's collection of rendered pages: `{ source, path, metadata }`. */
+const PAGES = new Collection('pages', shapes.pages)
+/** The host's collection of files to write into the site: `{ path, content }`. */
+const FILES = new Collection('files', shapes.files)
 
-/** `reads` or `writes`: a list of the items above, or undefined (anything). */
+/** `reads` or `writes`: a list of data items (undefined is left to the SDK to reject). */
 function dataList(items, what) {
   if (items === undefined) return undefined
   if (!Array.isArray(items) || items.some((item) => item === null || typeof item !== 'object')) {
     throw new TypeError(
-      `${what} is a list of Node kinds, custom(), metadata(), Export, DOCUMENTS and ANY`,
+      `${what} is a list of Node kinds, custom(), directive(), role(), metadata(), Collection, ALL_NODES and DOCUMENTS`,
     )
   }
   return items.map((item) => ({ ...item }))
@@ -189,9 +239,10 @@ class Plugin {
     this.native = new native.NativePlugin(name, version, maxConcurrency, configFiles)
 
     if (definition.parse) {
-      const [handler, { extensions }] = split(definition.parse, 'parse')
+      const [handler, { extensions, directives = [], roles = [] }] = split(definition.parse, 'parse')
       if (!Array.isArray(extensions)) throw new TypeError('parse.extensions is required')
-      this.native.setParse(extensions, wrap(handler))
+      const builtins = JSON.stringify({ directives, roles })
+      checked(() => this.native.setParse(extensions, wrap(handler), builtins))
     }
     for (const removed of ['read', 'transform', 'renderAll']) {
       if (definition[removed] !== undefined) {
@@ -199,19 +250,21 @@ class Plugin {
       }
     }
     if (definition.render) {
-      const [handler, { formats }] = split(definition.render, 'render')
+      const [handler, { formats, reads = [], writes = [] }] = split(definition.render, 'render')
       if (!Array.isArray(formats)) throw new TypeError('render.formats is required')
-      this.native.setRender(formats, wrap(handler))
+      const [r, w] = [JSON.stringify(dataList(reads, 'reads')), JSON.stringify(dataList(writes, 'writes'))]
+      checked(() => this.native.setRender(formats, wrap(handler), r, w))
     }
   }
 
   /**
    * Declares a hook: `id` is unique within the plugin. `reads` and `writes`
-   * list what it reads and writes (`Node` kinds, `custom()`, `metadata()`,
-   * `Export`s, `DOCUMENTS`, `ANY`); leave one out to mean anything, so a
-   * document hook without `writes` is a rewrite hook. A document hook is
-   * only sent documents containing a node kind it reads. See index.d.ts for
-   * what the handler gets and returns.
+   * list what it reads and writes (`Node` kinds, `custom()`, `directive()`,
+   * `role()`, `metadata()`, `Collection`s, `ALL_NODES`, `DOCUMENTS`); both
+   * are required (`[]` for nothing). A document hook that writes a node
+   * kind is a rewrite hook. A document hook is only sent documents
+   * containing a node kind it reads. See index.d.ts for what the handler
+   * gets and returns.
    */
   hook(spec, handler) {
     if (spec === null || typeof spec !== 'object') throw new TypeError('hook needs { id, scope, stage }')
@@ -273,9 +326,13 @@ module.exports = {
   Stage,
   Node,
   custom,
+  directive,
+  role,
   metadata,
-  Export,
-  ANY,
+  Collection,
+  ALL_NODES,
   DOCUMENTS,
+  PAGES,
+  FILES,
   PROTOCOL_VERSION: native.PROTOCOL_VERSION,
 }

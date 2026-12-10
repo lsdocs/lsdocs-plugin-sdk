@@ -5,13 +5,17 @@
 //!
 //! - `NativePlugin`: a plugin definition holding JS handler functions.
 //! - `serve(plugin)`: runs the plugin until the host is done (a Promise).
-//! - `call(plugin, method, params, site, settings, config, project)`: runs one handler
-//!   in-process with a fake host, for tests (a Promise).
+//! - `call(plugin, method, params, ...)`: runs one handler in-process with
+//!   a fake host, for tests (a Promise); `run(plugin, documents, ...)` runs
+//!   every hook.
+//! - `stashWrite` / `stashRead`: the stash, for the JS context.
 //!
 //! Values cross between JS and Rust as JSON strings. `index.js` wraps each
 //! user handler as `(input: string) => Promise<string>`, where `input` is
-//! `{"params", "project", "site", "settings", "config", "exports"}` (`exports`:
-//! the exports a hook declares it reads, by name, as delivered) and the reply is
+//! `{"params", "project", "site", "settings", "config", "collections",
+//! "unread", "stash"}` (`collections`: the entries of the collections the
+//! handler declares it reads, by name; `unread`: the collections it writes
+//! that nobody reads; `stash`: the stash directory) and the reply is
 //! `{"result", "events"}` or `{"error", "events"}`. Events (log lines,
 //! progress, diagnostics) recorded during the call are sent to the host once
 //! the handler finishes.
@@ -19,13 +23,13 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use lsdocs_plugin_sdk::protocol::{
-    Data, Defines, Diagnostic, ExportParams, HookDecl, HookDocumentParams, HookProjectParams,
+    Builtins, Data, Defines, Diagnostic, FileContent, HookDocumentParams, HookProjectParams,
     InitializeParams, LogLevel, PROTOCOL_VERSION as VERSION, ParseParams, ProjectInfo,
     RenderParams, SiteInfo,
 };
-use lsdocs_plugin_sdk::{BoxFuture, Context, Event, EventSink, Kind, PluginError};
-use lsdocs_plugin_sdk_bindings::{DynamicPlugin, Handler, Value};
-use napi::bindgen_prelude::{Function, Promise, PromiseRaw};
+use lsdocs_plugin_sdk::{BoxFuture, Context, Event, EventSink, Kind, Plugin, PluginError, Setup};
+use lsdocs_plugin_sdk_bindings::{DynamicPlugin, Handler, Value, collections_read};
+use napi::bindgen_prelude::{Buffer, Function, Promise, PromiseRaw};
 use napi::threadsafe_function::ThreadsafeFunction;
 use napi::{Env, Error, Result, Status};
 use napi_derive::napi;
@@ -68,30 +72,44 @@ enum JsEvent {
     },
 }
 
-/// `exports`: the names of the exports the handler may read (a hook's
-/// declared reads). Their values are sent along with each call.
-fn js_handler(tsfn: JsHandler, exports: Vec<String>) -> Handler {
+/// The collection names a handler reads and writes (from its declaration).
+#[derive(Default)]
+struct Declared {
+    reads: Vec<String>,
+    writes: Vec<String>,
+}
+
+/// `declared`: the collections the handler reads, whose entries are sent
+/// along with each call, and those it writes, for `ctx.isUnread`.
+fn js_handler(tsfn: JsHandler, declared: Declared) -> Handler {
     let tsfn = Arc::new(tsfn);
-    let exports = Arc::new(exports);
+    let declared = Arc::new(declared);
     Arc::new(
         move |params: Value,
               ctx: Context|
               -> BoxFuture<'static, std::result::Result<Value, String>> {
             let tsfn = tsfn.clone();
-            let exports = exports.clone();
+            let declared = declared.clone();
             Box::pin(async move {
-                // What `ctx.export` finds: each declared export's value, or
-                // why it cannot be read (not delivered).
+                // What `ctx.entries` finds: each declared collection's
+                // entries, or why it cannot be read (not delivered).
                 let mut values = serde_json::Map::new();
                 let mut unavailable = serde_json::Map::new();
-                for name in exports.iter() {
-                    match ctx.read_value(name) {
-                        Ok(value) => values.insert(name.clone(), (*value).clone()),
-                        Err(e) => unavailable.insert(name.clone(), Value::String(e.to_string())),
+                for name in &declared.reads {
+                    match lsdocs_plugin_sdk_bindings::entries(&ctx, name) {
+                        Ok(value) => values.insert(name.clone(), value),
+                        Err(e) => unavailable.insert(name.clone(), Value::String(e)),
                     };
                 }
+                let unread: Vec<&String> = declared
+                    .writes
+                    .iter()
+                    .filter(|n| ctx.is_unread_name(n))
+                    .collect();
                 let input = serde_json::json!({
-                    "exports": { "values": values, "unavailable": unavailable },
+                    "collections": { "values": values, "unavailable": unavailable },
+                    "unread": unread,
+                    "stash": ctx.stash().dir(),
                     "params": params,
                     "project": ctx.project(),
                     "site": ctx.site(),
@@ -129,19 +147,25 @@ fn js_handler(tsfn: JsHandler, exports: Vec<String>) -> Handler {
     )
 }
 
-fn build(handler: Function<'_, String, Promise<String>>) -> Result<Handler> {
-    build_reading(handler, Vec::new())
-}
-
-fn build_reading(
-    handler: Function<'_, String, Promise<String>>,
-    exports: Vec<String>,
-) -> Result<Handler> {
+fn build(handler: Function<'_, String, Promise<String>>, declared: Declared) -> Result<Handler> {
     let tsfn: JsHandler = handler
         .build_threadsafe_function::<String>()
         .weak::<true>()
         .build()?;
-    Ok(js_handler(tsfn, exports))
+    Ok(js_handler(tsfn, declared))
+}
+
+/// A JSON list of data items, checked.
+fn data_list(what: &str, json: Option<String>) -> Result<Vec<Data>> {
+    let Some(json) = json else {
+        return Ok(Vec::new());
+    };
+    let items: Vec<Value> =
+        serde_json::from_str(&json).map_err(|e| invalid_arg(format!("invalid {what}: {e}")))?;
+    items
+        .into_iter()
+        .map(|v| lsdocs_plugin_sdk_bindings::data_item(v).map_err(invalid_arg))
+        .collect()
 }
 
 fn invalid_arg(message: impl std::fmt::Display) -> Error {
@@ -180,25 +204,42 @@ impl NativePlugin {
         }
     }
 
-    /// Sets the parser for files with these extensions.
+    /// Sets the parser for files with these extensions; `builtins` is a
+    /// `Builtins` as JSON (the directives and roles the format builds in).
     #[napi]
     pub fn set_parse(
         &mut self,
         extensions: Vec<String>,
         handler: Function<'_, String, Promise<String>>,
+        builtins: Option<String>,
     ) -> Result<()> {
-        self.inner.parse = Some((extensions, build(handler)?));
+        if let Some(json) = builtins {
+            self.inner.builtins = serde_json::from_str::<Builtins>(&json)
+                .map_err(|e| invalid_arg(format!("invalid builtins: {e}")))?;
+        }
+        self.inner.parse = Some((extensions, build(handler, Declared::default())?));
         Ok(())
     }
 
-    /// Sets the renderer for these output formats.
+    /// Sets the renderer for these output formats; `reads` and `writes`
+    /// are JSON lists of the collection items it reads and writes.
     #[napi]
     pub fn set_render(
         &mut self,
         formats: Vec<String>,
         handler: Function<'_, String, Promise<String>>,
+        reads: Option<String>,
+        writes: Option<String>,
     ) -> Result<()> {
-        self.inner.render = Some((formats, build(handler)?));
+        let (reads, writes) = (data_list("reads", reads)?, data_list("writes", writes)?);
+        lsdocs_plugin_sdk::hooks::check_render(&reads, &writes).map_err(invalid_arg)?;
+        let declared = Declared {
+            reads: collections_read(&reads),
+            writes: collections_read(&writes),
+        };
+        self.inner.render_reads = reads;
+        self.inner.render_writes = writes;
+        self.inner.render = Some((formats, build(handler, declared)?));
         Ok(())
     }
 
@@ -210,21 +251,14 @@ impl NativePlugin {
         decl: String,
         handler: Function<'_, String, Promise<String>>,
     ) -> Result<()> {
-        let decl: HookDecl =
+        let decl: Value =
             serde_json::from_str(&decl).map_err(|e| invalid_arg(format!("invalid hook: {e}")))?;
-        lsdocs_plugin_sdk::hooks::check_decl(&decl).map_err(invalid_arg)?;
-        let exports = decl
-            .reads
-            .iter()
-            .flatten()
-            .filter_map(|d| match d {
-                Data::Export(name) => Some(name.clone()),
-                _ => None,
-            })
-            .collect();
-        self.inner
-            .hooks
-            .push((decl, build_reading(handler, exports)?));
+        let decl = lsdocs_plugin_sdk_bindings::hook_decl(decl).map_err(invalid_arg)?;
+        let declared = Declared {
+            reads: collections_read(&decl.reads),
+            writes: collections_read(&decl.writes),
+        };
+        self.inner.hooks.push((decl, build(handler, declared)?));
         Ok(())
     }
 
@@ -244,17 +278,51 @@ impl NativePlugin {
     }
 }
 
-/// Checks the name in a piece of data: `kind` is "node", "metadata" or
-/// "export"; fails (as an `InvalidArg` error) if `name` is malformed.
+/// Checks a data item in wire form, as JSON (e.g. `{"node": "heading"}`);
+/// fails (as an `InvalidArg` error) if it is malformed.
 #[napi]
-pub fn check_data(kind: String, name: String) -> Result<()> {
-    let data = match kind.as_str() {
-        "node" => Data::Node(name),
-        "metadata" => Data::Metadata(name),
-        "export" => Data::Export(name),
-        other => return Err(invalid_arg(format!("unknown kind {other:?}"))),
+pub fn check_data(item: String) -> Result<()> {
+    let item: Value = serde_json::from_str(&item).map_err(invalid_arg)?;
+    lsdocs_plugin_sdk_bindings::data_item(item)
+        .map(|_| ())
+        .map_err(invalid_arg)
+}
+
+/// The shapes of the host's collections, as JSON: `{"pages", "files"}`.
+#[napi]
+pub fn host_shapes() -> Result<String> {
+    serde_json::to_string(&serde_json::json!({
+        "pages": lsdocs_plugin_sdk::protocol::pages_shape(),
+        "files": lsdocs_plugin_sdk::protocol::files_shape(),
+    }))
+    .map_err(to_napi)
+}
+
+/// Writes `data` to `path` in the stash directory `dir` (`path` relative,
+/// `/`-separated, inside it) and returns the file content naming it, as
+/// JSON: `{"stash": path}`.
+#[napi]
+pub fn stash_write(dir: String, path: String, data: Buffer) -> Result<String> {
+    let file = lsdocs_plugin_sdk::Stash::new(dir)
+        .write(&path, &data)
+        .map_err(to_napi)?;
+    serde_json::to_string(&file).map_err(to_napi)
+}
+
+/// The bytes of a file entry's content (`{"stash": path}` or `{"bytes":
+/// [...]}`, as JSON), a relative stash path read from `dir`.
+#[napi]
+pub fn stash_read(dir: Option<String>, file: String) -> Result<Buffer> {
+    let content: FileContent = serde_json::from_str(&file)
+        .map_err(|e| invalid_arg(format!("invalid file content: {e}")))?;
+    let stash = match dir {
+        Some(dir) => lsdocs_plugin_sdk::Stash::new(dir),
+        None => lsdocs_plugin_sdk::Stash::default(),
     };
-    lsdocs_plugin_sdk::hooks::check_data(&data).map_err(invalid_arg)
+    let bytes = stash
+        .read(&lsdocs_plugin_sdk::shape::File(content))
+        .map_err(to_napi)?;
+    Ok(bytes.into())
 }
 
 /// The core node kinds, as the `type` strings of their nodes.
@@ -310,6 +378,60 @@ fn decode<T: serde::de::DeserializeOwned>(
     serde_json::from_value(value).map_err(|e| format!("invalid {method} params: {e}"))
 }
 
+fn parse_json(what: &str, json: Option<String>) -> Result<Value> {
+    match json {
+        Some(json) => {
+            serde_json::from_str(&json).map_err(|e| to_napi(format!("invalid {what}: {e}")))
+        }
+        None => Ok(Value::Null),
+    }
+}
+
+fn decode_or_default<T: serde::de::DeserializeOwned + Default>(
+    what: &str,
+    json: Option<String>,
+) -> Result<T> {
+    match parse_json(what, json)? {
+        Value::Null => Ok(T::default()),
+        v => serde_json::from_value(v).map_err(|e| to_napi(format!("invalid {what}: {e}"))),
+    }
+}
+
+/// The plugin and its session, as `initialize` would set them up, for
+/// `call` and `run`. Settings given are used as they are; otherwise the
+/// plugin reads its `config_files`, as it would at `initialize`.
+fn session(
+    plugin: &NativePlugin,
+    site: Option<String>,
+    settings: Option<String>,
+    config: Option<String>,
+    project: Option<String>,
+    stash: Option<String>,
+) -> Result<(Plugin, Setup)> {
+    let init = InitializeParams {
+        protocol_version: VERSION.into(),
+        project: decode_or_default::<ProjectInfo>("project", project)?,
+        site: decode_or_default::<SiteInfo>("site", site)?,
+        config: decode_or_default("config", config)?,
+        stash: stash.unwrap_or_default(),
+        ..InitializeParams::default()
+    };
+    let plugin = plugin.inner.clone().into_plugin();
+    let setup = match settings {
+        Some(json) => Setup::with_settings(init, parse_json("settings", Some(json))?),
+        None => plugin.setup(&init).map_err(to_napi)?,
+    };
+    Ok((plugin, setup))
+}
+
+fn take_events(recorder: &Recorder) -> Result<Vec<Value>> {
+    std::mem::take(&mut *recorder.0.lock().unwrap_or_else(PoisonError::into_inner))
+        .into_iter()
+        .map(event_value)
+        .collect::<serde_json::Result<_>>()
+        .map_err(to_napi)
+}
+
 /// Calls one of the plugin's handlers in-process, as the host would.
 /// Arguments are JSON; resolves to JSON `{"result", "events"}`. For tests;
 /// see `@lsdocs/plugin/testing`.
@@ -325,58 +447,19 @@ pub fn call<'env>(
     settings: Option<String>,
     config: Option<String>,
     project: Option<String>,
-    exports: Option<String>,
+    collections: Option<String>,
+    stash: Option<String>,
 ) -> Result<PromiseRaw<'env, String>> {
-    let parse = |what: &str, json: Option<String>| -> Result<Value> {
-        match json {
-            Some(json) => {
-                serde_json::from_str(&json).map_err(|e| to_napi(format!("invalid {what}: {e}")))
-            }
-            None => Ok(Value::Null),
-        }
-    };
-    let params = parse("params", Some(params))?;
-    // The values the host delivers before a hook runs, by export name.
-    let exports: serde_json::Map<String, Value> = match parse("exports", exports)? {
-        Value::Null => Default::default(),
-        v => serde_json::from_value(v).map_err(|e| to_napi(format!("invalid exports: {e}")))?,
-    };
-    let site: SiteInfo = match parse("site", site)? {
-        Value::Null => SiteInfo::default(),
-        v => serde_json::from_value(v).map_err(|e| to_napi(format!("invalid site: {e}")))?,
-    };
-    let project: ProjectInfo = match parse("project", project)? {
-        Value::Null => ProjectInfo::default(),
-        v => serde_json::from_value(v).map_err(|e| to_napi(format!("invalid project: {e}")))?,
-    };
-    let config: lsdocs_plugin_sdk::protocol::ConfigInfo = match parse("config", config)? {
-        Value::Null => Default::default(),
-        v => serde_json::from_value(v).map_err(|e| to_napi(format!("invalid config: {e}")))?,
-    };
-    let init = InitializeParams {
-        protocol_version: VERSION.into(),
-        project,
-        site,
-        config,
-        ..InitializeParams::default()
-    };
-    let plugin = plugin.inner.clone().into_plugin();
-    // Settings given are used as they are; otherwise the plugin reads its
-    // `config_files`, as it would at `initialize`.
-    let setup = match settings {
-        Some(json) => lsdocs_plugin_sdk::Setup::with_settings(init, parse("settings", Some(json))?),
-        None => plugin.setup(&init).map_err(to_napi)?,
-    };
+    let params = parse_json("params", Some(params))?;
+    // The entries the host delivers before the call, by collection name.
+    let collections = parse_json("collections", collections)?;
+    let (plugin, setup) = session(plugin, site, settings, config, project, stash)?;
     env.spawn_future(async move {
         let recorder = Arc::new(Recorder::default());
         let ctx = Context::new(recorder.clone(), &setup);
-        // Deliver the exports first, as the host does before a hook.
-        for (name, value) in exports {
-            plugin
-                .export(ExportParams { name, value }, &ctx)
-                .await
-                .map_err(to_napi)?;
-        }
+        lsdocs_plugin_sdk_bindings::deliver(&plugin, &ctx, collections)
+            .await
+            .map_err(to_napi)?;
         let result = match method.as_str() {
             "hook/document" => match decode::<HookDocumentParams>("hook/document", params) {
                 Ok(p) => to_json(plugin.hook_document(p, &ctx).await),
@@ -398,12 +481,36 @@ pub fn call<'env>(
             other => Err(format!("unknown method {other:?}")),
         }
         .map_err(to_napi)?;
-        let events: Vec<Value> =
-            std::mem::take(&mut *recorder.0.lock().unwrap_or_else(PoisonError::into_inner))
-                .into_iter()
-                .map(event_value)
-                .collect::<serde_json::Result<_>>()
-                .map_err(to_napi)?;
+        let events = take_events(&recorder)?;
+        Ok(serde_json::json!({ "result": result, "events": events }).to_string())
+    })
+}
+
+/// Runs every hook of the plugin over `documents` (JSON) in-process, as
+/// the host would. Resolves to JSON `{"result", "events"}`, `result` being
+/// `{"documents", "diagnostics", "collections"}`. For tests; see
+/// `@lsdocs/plugin/testing`.
+#[allow(clippy::too_many_arguments)]
+#[napi]
+pub fn run<'env>(
+    env: &'env Env,
+    plugin: &NativePlugin,
+    documents: String,
+    site: Option<String>,
+    settings: Option<String>,
+    config: Option<String>,
+    project: Option<String>,
+    stash: Option<String>,
+) -> Result<PromiseRaw<'env, String>> {
+    let documents = parse_json("documents", Some(documents))?;
+    let (plugin, setup) = session(plugin, site, settings, config, project, stash)?;
+    env.spawn_future(async move {
+        let recorder = Arc::new(Recorder::default());
+        let ctx = Context::new(recorder.clone(), &setup);
+        let result = lsdocs_plugin_sdk_bindings::run(&plugin, &ctx, documents)
+            .await
+            .map_err(to_napi)?;
+        let events = take_events(&recorder)?;
         Ok(serde_json::json!({ "result": result, "events": events }).to_string())
     })
 }

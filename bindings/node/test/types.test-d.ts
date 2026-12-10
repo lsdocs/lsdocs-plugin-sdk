@@ -1,50 +1,69 @@
 // Type-level checks, run by `npm run typecheck` (tsc --noEmit): a hook's
 // handler return type follows what it writes.
-import { ANY, Export, Node, Scope, Stage, custom, definePlugin, metadata } from '..'
+import { ALL_NODES, Collection, Node, PAGES, Scope, Stage, custom, definePlugin, directive, metadata } from '..'
 import type { Document } from '..'
 
 const plugin = definePlugin({ name: 'types' })
 declare const doc: Document
 
-// An inspect hook (writes no node kind) returns metadata and exports.
+// An inspect hook (writes no node kind) returns metadata and entries.
 plugin.hook(
-  { id: 'a', scope: Scope.DOCUMENT, stage: Stage.DECORATE, writes: [metadata('toc'), new Export<number>('n')] },
-  (params) => ({ metadata: { toc: params.document.children.length }, exports: { n: 1 } }),
+  {
+    id: 'a',
+    scope: Scope.DOCUMENT,
+    stage: Stage.DECORATE,
+    reads: [],
+    writes: [metadata('toc'), new Collection<number>('n', 'integer')],
+  },
+  (params) => ({ metadata: { toc: params.document.children.length }, entries: { n: [1] } }),
 )
 
 // ...and cannot return a document.
 plugin.hook(
-  { id: 'b', scope: Scope.DOCUMENT, stage: Stage.DECORATE, writes: [metadata('toc')] },
+  { id: 'b', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [], writes: [metadata('toc')] },
   // @ts-expect-error an inspect hook cannot return a document
   () => ({ document: doc }),
 )
 plugin.hook(
-  { id: 'b2', scope: Scope.DOCUMENT, stage: Stage.DECORATE, writes: [metadata('toc')] },
+  { id: 'b2', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [], writes: [metadata('toc')] },
   // @ts-expect-error nor a bare document
   (params) => params.document,
 )
 
-// A hook that writes a node kind, a custom kind or anything returns a document.
-plugin.hook({ id: 'c', scope: Scope.DOCUMENT, stage: Stage.DECORATE, writes: [Node.TEXT] }, (params) => params.document)
-plugin.hook({ id: 'd', scope: Scope.DOCUMENT, stage: Stage.DECORATE, writes: [custom('x')] }, async (p) => ({
+// A hook that writes a node kind, a custom kind, a directive or every node returns a document.
+plugin.hook(
+  { id: 'c', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [Node.TEXT], writes: [Node.TEXT] },
+  (params) => params.document,
+)
+plugin.hook({ id: 'd', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [], writes: [custom('x')] }, async (p) => ({
   document: p.document,
 }))
-plugin.hook({ id: 'e', scope: Scope.DOCUMENT, stage: Stage.DECORATE, writes: [ANY] }, (p) => p.document)
-// Without `writes`, it writes anything.
-plugin.hook({ id: 'f', scope: Scope.DOCUMENT, stage: Stage.DECORATE }, (p) => p.document)
+plugin.hook(
+  { id: 'e', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [], writes: [ALL_NODES] },
+  (p) => p.document,
+)
+plugin.hook(
+  { id: 'e2', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [], writes: [directive('note')] },
+  (p) => p.document,
+)
+
+// Reads and writes are required.
+// @ts-expect-error writes is missing
+plugin.hook({ id: 'f', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [] }, (p) => p.document)
 
 // A rewrite hook must return a document, not metadata.
 plugin.hook(
-  { id: 'g', scope: Scope.DOCUMENT, stage: Stage.DECORATE, writes: [Node.TEXT] },
+  { id: 'g', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [], writes: [Node.TEXT] },
   // @ts-expect-error a rewrite hook returns a document
   () => 5,
 )
 
-// Exports are typed by their handle.
-const count = new Export<number>('count')
-plugin.hook({ id: 'h', scope: Scope.PROJECT, stage: Stage.ASSEMBLE, reads: [count] }, (_p, ctx) => {
-  const n: number = ctx.export(count)
+// Entries are typed by their handle.
+const count = new Collection<number>('count', 'integer')
+plugin.hook({ id: 'h', scope: Scope.PROJECT, stage: Stage.ASSEMBLE, reads: [count, PAGES], writes: [] }, (_p, ctx) => {
+  const n: number = ctx.entries(count)[0].value
   // @ts-expect-error the handle says number
-  const s: string = ctx.export(count)
-  return { exports: { n, s } }
+  const s: string = ctx.entries(count)[0].value
+  const path: string = ctx.entries(PAGES)[0].value.path
+  return { diagnostics: [{ severity: 'info', message: `${n} ${s} ${path}` }] }
 })
