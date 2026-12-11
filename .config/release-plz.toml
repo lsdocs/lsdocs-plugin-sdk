@@ -12,21 +12,16 @@ changelog_update = true
 # dry run (release-check.yml); then merge it to release.
 pr_draft = true
 
-# lsdocs-plugin-sdk's bindings always have its version (bumped with it).
-[[package]]
-name = "lsdocs-plugin-sdk"
-version_group = "plugin-sdk"
-
+# Bindings have their own versions, bumped at least when the crate they wrap
+# is (each depends on it by path, so release-plz bumps it with it).
 [[package]]
 name = "lsdocs-plugin-python"
-version_group = "plugin-sdk"
 # Released (tagged, changelog) but not on crates.io; tracked by its tags.
 publish = false
 git_only = true
 
 [[package]]
 name = "lsdocs-plugin-node"
-version_group = "plugin-sdk"
 # Released (tagged, changelog) but not on crates.io; tracked by its tags.
 publish = false
 git_only = true
@@ -38,7 +33,6 @@ release = false
 
 [[package]]
 name = "lsdocs-plugin-lua"
-version_group = "plugin-sdk"
 # Released (tagged, changelog) but not on crates.io; tracked by its tags.
 publish = false
 git_only = true
