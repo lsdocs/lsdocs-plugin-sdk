@@ -38,6 +38,11 @@ source_dir = {toml_str(SAMPLE_DOCS)}
 name = "markdown"
 builtin = "parser-myst"
 
+# The sample's Sphinx directives (seealso, deprecated, literalinclude).
+[[plugins]]
+name = "sphinx"
+builtin = "sphinx-addons"
+
 [[plugins]]
 name = "toc"
 {toc_plugin}
