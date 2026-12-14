@@ -125,32 +125,45 @@ def "nur bump" [crate?: string] {
 }
 
 # Builds the Python package (lsdocs-plugin) and runs its tests (needs uv).
-# The toc port test needs an `lsdocs` binary: LSDOCS_BIN, or lsdocs
-# installed from git with this checkout's SDK patched in.
+# The toc port test runs only with LSDOCS_BIN set (see `nur test ports`).
 def "nur test python" [] {
     use scripts/bindings.nu
-    bindings test-python {LSDOCS_BIN: (bindings lsdocs-bin), LSDOCS_FIXTURES: (bindings protocol-fixtures)}
+    bindings test-python {LSDOCS_BIN: (bindings given-lsdocs), LSDOCS_FIXTURES: (bindings protocol-fixtures)}
 }
 
 # Builds the Node.js package (@lsdocs/plugin) and runs its tests.
 def "nur test node" [] {
     use scripts/bindings.nu
-    bindings test-node lsdocs-plugin-node lsdocs_plugin_node lsdocs {LSDOCS_BIN: (bindings lsdocs-bin), LSDOCS_FIXTURES: (bindings protocol-fixtures)}
+    bindings test-node lsdocs-plugin-node lsdocs_plugin_node lsdocs {LSDOCS_BIN: (bindings given-lsdocs), LSDOCS_FIXTURES: (bindings protocol-fixtures)}
 }
 
 # Runs the Lua tests (bindings/lua: the specs, and the toc port, which
-# needs an `lsdocs` binary as `nur test python` does) in an embedded Lua
+# runs only with LSDOCS_BIN set, as in `nur test python`) in an embedded Lua
 # 5.4 and LuaJIT; on Windows, LuaJIT only from an MSVC developer prompt
 # (VCINSTALLDIR set; mlua's vendored LuaJIT builds with MSVC's tools).
 def "nur test lua" [] {
     use scripts/bindings.nu
-    with-env {LSDOCS_BIN: (bindings lsdocs-bin)} {
+    with-env {LSDOCS_BIN: (bindings given-lsdocs)} {
         cargo-org test -p lsdocs-plugin-lua
         if $nu.os-info.name != "windows" or ("VCINSTALLDIR" in $env) {
             cargo-org test -p lsdocs-plugin-lua --no-default-features --features luajit,vendored
         } else {
             print "skipping the LuaJIT specs: no MSVC developer prompt (VCINSTALLDIR)"
         }
+    }
+}
+
+# The end-to-end toc port tests of every binding (Python, Node.js, Lua):
+# each port must build tests/site exactly as the Rust transform-toc does.
+# Needs an `lsdocs` binary: LSDOCS_BIN, or lsdocs installed from git with
+# this checkout's SDK patched in. lsdocs' CI runs this with the lsdocs it
+# built and the SDK revision it pins.
+def "nur test ports" [] {
+    use scripts/bindings.nu
+    with-env {LSDOCS_BIN: (bindings lsdocs-bin)} {
+        nur test python
+        nur test node
+        nur test lua
     }
 }
 
@@ -195,11 +208,10 @@ def "nur ci" [] {
     nur fmt --check
     nur lint
     nur test
-    # The binding tests each need an `lsdocs` binary built with this
-    # checkout's SDK: install it once (bindings lsdocs-bin keeps a given
-    # LSDOCS_BIN) instead of once per binding.
-    use scripts/bindings.nu
-    with-env {LSDOCS_BIN: (bindings lsdocs-bin)} {
+    # The toc port tests skip here: they need an `lsdocs` binary, and the one
+    # matching this SDK only exists once lsdocs depends on it. lsdocs' CI runs
+    # them (`nur test ports`) with the SDK revision its Cargo.lock pins.
+    with-env {LSDOCS_BIN: ""} {
         nur test python
         nur test node
         nur fmt lua --check

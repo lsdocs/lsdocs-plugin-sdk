@@ -3,7 +3,7 @@
 Builds tests/site (at the repository root) with the builtin Rust transformer, then with
 examples/transform_toc.py run out-of-process (over stdio and over a pipe),
 and compares every output file. Needs the `lsdocs` binary: set LSDOCS_BIN
-(`nur test python` does).
+(`nur test ports` does).
 """
 
 import os
@@ -38,9 +38,23 @@ source_dir = {toml_str(SAMPLE_DOCS)}
 name = "markdown"
 builtin = "parser-myst"
 
+# The sample pages are Markdown and reStructuredText, with Sphinx's
+# directives and roles and cross-references.
+[[plugins]]
+name = "rst"
+builtin = "parser-rst"
+
+[[plugins]]
+name = "sphinx"
+builtin = "sphinx-addons"
+
 [[plugins]]
 name = "toc"
 {toc_plugin}
+
+[[plugins]]
+name = "links"
+builtin = "transform-links"
 
 [[plugins]]
 name = "html"
@@ -56,6 +70,10 @@ def build(tmp_path: Path, label: str, toc_plugin: str, env: dict[str, str] | Non
     settings = site / ".config" / "lsdocs" / "toc" / "settings.toml"
     settings.parent.mkdir(parents=True, exist_ok=True)
     settings.write_bytes(b"depth = 2\ninline = true\n")
+    # The sample pages number figures (`numref`).
+    sphinx = site / ".config" / "lsdocs" / "sphinx" / "settings.toml"
+    sphinx.parent.mkdir(parents=True, exist_ok=True)
+    sphinx.write_bytes(b"numfig = true\n")
     proc = subprocess.run(
         [LSDOCS, "build", "--config", str(site / "lsdocs.toml")],
         capture_output=True,

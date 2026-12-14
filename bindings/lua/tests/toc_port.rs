@@ -4,7 +4,7 @@
 //! transformer, then with examples/transform_toc.lua run out-of-process by
 //! lsdocs-lua (src/bin, a `lua` with the module built in), over
 //! stdio and over a pipe, and compares every output file. Needs the
-//! `lsdocs` binary: set LSDOCS_BIN (`nur test lua` does); skipped without.
+//! `lsdocs` binary: set LSDOCS_BIN (`nur test ports` does); skipped without.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeMap;
@@ -33,9 +33,23 @@ source_dir = {}
 name = "markdown"
 builtin = "parser-myst"
 
+# The sample pages are Markdown and reStructuredText, with Sphinx's
+# directives and roles and cross-references.
+[[plugins]]
+name = "rst"
+builtin = "parser-rst"
+
+[[plugins]]
+name = "sphinx"
+builtin = "sphinx-addons"
+
 [[plugins]]
 name = "toc"
 {toc_plugin}
+
+[[plugins]]
+name = "links"
+builtin = "transform-links"
 
 [[plugins]]
 name = "html"
@@ -69,6 +83,10 @@ fn build(lsdocs: &str, tmp: &Path, label: &str, toc_plugin: &str) -> BTreeMap<St
     let settings = site.join(".config/lsdocs/toc/settings.toml");
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
     std::fs::write(&settings, "depth = 2\ninline = true\n").unwrap();
+    // The sample pages number figures (`numref`).
+    let sphinx = site.join(".config/lsdocs/sphinx/settings.toml");
+    std::fs::create_dir_all(sphinx.parent().unwrap()).unwrap();
+    std::fs::write(&sphinx, "numfig = true\n").unwrap();
     let output = Command::new(lsdocs)
         .arg("build")
         .arg("--config")
@@ -89,7 +107,7 @@ fn build(lsdocs: &str, tmp: &Path, label: &str, toc_plugin: &str) -> BTreeMap<St
 
 #[test]
 fn lua_port_matches_rust() {
-    let Ok(lsdocs) = std::env::var("LSDOCS_BIN") else {
+    let Some(lsdocs) = std::env::var("LSDOCS_BIN").ok().filter(|b| !b.is_empty()) else {
         eprintln!("skipped: LSDOCS_BIN is not set");
         return;
     };

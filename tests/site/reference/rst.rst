@@ -40,7 +40,3 @@ Input  Output
 =====  ======
 rst    html
 =====  ======
-
-.. mermaid::
-
-   graph LR; rst --> html
