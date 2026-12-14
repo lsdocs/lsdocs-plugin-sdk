@@ -58,7 +58,7 @@ export declare function hookDocument(plugin: Plugin, hook: string, document: Doc
 export declare function hookProject(plugin: Plugin, hook: string, options?: CallOptions): Promise<Reply>
 /**
  * Runs every hook over `documents` as the host would, delivering
- * collections between them (`assemble` hooks do not run).
+ * collections between them (`index` and `audit` hooks do not run).
  */
 export declare function run(
   plugin: Plugin,

@@ -64,7 +64,7 @@ local function rewriting(plugin, f)
   plugin:hook({
     id = "t",
     scope = Scope.DOCUMENT,
-    stage = Stage.DECORATE,
+    stage = Stage.LAYOUT,
     reads = {},
     writes = { lsdocs.ALL_NODES },
   }, f)
@@ -92,7 +92,7 @@ local function make_plugin()
   plugin:hook({
     id = "count",
     scope = Scope.DOCUMENT,
-    stage = Stage.STRUCTURE,
+    stage = Stage.DRAFT,
     reads = {},
     writes = { counts },
   }, function(params)
@@ -102,7 +102,7 @@ local function make_plugin()
   plugin:hook({
     id = "shout",
     scope = Scope.DOCUMENT,
-    stage = Stage.DECORATE,
+    stage = Stage.LAYOUT,
     reads = { Node.TEXT, counts },
     writes = { Node.TEXT },
   }, function(params, ctx)
@@ -209,7 +209,7 @@ function tests.a_project_hook_writes_files_from_pages()
   plugin:hook({
     id = "files",
     scope = Scope.PROJECT,
-    stage = Stage.ASSEMBLE,
+    stage = Stage.INDEX,
     reads = { lsdocs.PAGES },
     writes = { lsdocs.FILES },
   }, function(_, ctx)
@@ -265,7 +265,7 @@ function tests.stash_paths_stay_inside_and_is_unread_is_false_before_initialized
   plugin:hook({
     id = "t",
     scope = Scope.PROJECT,
-    stage = Stage.ASSEMBLE,
+    stage = Stage.INDEX,
     reads = {},
     writes = { counts },
   }, function(_, ctx)
@@ -286,7 +286,7 @@ function tests.collections_round_trip_through_run()
   plugin:hook({
     id = "count",
     scope = Scope.DOCUMENT,
-    stage = Stage.RESOLVE,
+    stage = Stage.EDIT,
     reads = {},
     writes = { { collection = { name = "counts", shape = shape } } },
   }, function(params)
@@ -295,7 +295,7 @@ function tests.collections_round_trip_through_run()
   plugin:hook({
     id = "sum",
     scope = Scope.PROJECT,
-    stage = Stage.RESOLVE,
+    stage = Stage.EDIT,
     reads = { { collection = { name = "counts", shape = shape } } },
     writes = {},
   }, function(_, ctx)
@@ -317,13 +317,13 @@ function tests.missing_reads_or_writes_is_an_error_naming_the_hook()
   local plugin = lsdocs.plugin("p")
   raises(function()
     plugin:hook(
-      { id = "toc", scope = Scope.DOCUMENT, stage = Stage.DECORATE, reads = { Node.HEADING } },
+      { id = "toc", scope = Scope.DOCUMENT, stage = Stage.LAYOUT, reads = { Node.HEADING } },
       function() end
     )
   end, "hook `toc` must declare `writes`")
   raises(function()
     plugin:hook(
-      { id = "toc", scope = Scope.DOCUMENT, stage = Stage.DECORATE, writes = {} },
+      { id = "toc", scope = Scope.DOCUMENT, stage = Stage.LAYOUT, writes = {} },
       function() end
     )
   end, "hook `toc` must declare `reads`")
@@ -466,7 +466,7 @@ function tests.config_files_are_read_at_initialize()
   plugin:hook({
     id = "t",
     scope = Scope.DOCUMENT,
-    stage = Stage.DECORATE,
+    stage = Stage.LAYOUT,
     reads = { Node.TEXT },
     writes = { Node.TEXT },
   }, function(params, ctx)
@@ -488,7 +488,7 @@ function tests.a_hook_declaration_is_sent()
   plugin:hook({
     id = "toc",
     scope = Scope.DOCUMENT,
-    stage = Stage.DECORATE,
+    stage = Stage.LAYOUT,
     reads = { Node.SECTION, Node.HEADING },
     writes = { lsdocs.metadata("toc") },
   }, function()
@@ -498,7 +498,7 @@ function tests.a_hook_declaration_is_sent()
     {
       id = "toc",
       scope = "document",
-      stage = "decorate",
+      stage = "layout",
       reads = { { node = "section" }, { node = "heading" } },
       writes = { { metadata = "toc" } },
     },
@@ -510,7 +510,7 @@ function tests.every_kind_of_data_and_ordering_is_declared()
   plugin:hook({
     id = "all",
     scope = Scope.PROJECT,
-    stage = Stage.ASSEMBLE,
+    stage = Stage.INDEX,
     reads = {
       lsdocs.custom("mermaid"),
       lsdocs.directive("note"),
@@ -523,7 +523,7 @@ function tests.every_kind_of_data_and_ordering_is_declared()
     after = { "q/x" },
   }, function() end)
   plugin:hook(
-    { id = "open", scope = Scope.DOCUMENT, stage = Stage.STRUCTURE, reads = {}, writes = {} },
+    { id = "open", scope = Scope.DOCUMENT, stage = Stage.DRAFT, reads = {}, writes = {} },
     function() end
   )
   local hooks = plugin:capabilities().hooks
@@ -531,7 +531,7 @@ function tests.every_kind_of_data_and_ordering_is_declared()
   same(hooks[1], {
     id = "all",
     scope = "project",
-    stage = "assemble",
+    stage = "index",
     reads = {
       { node = "custom:mermaid" },
       { directive = "note" },
@@ -546,7 +546,7 @@ function tests.every_kind_of_data_and_ordering_is_declared()
   -- Empty lists: it reads and writes nothing.
   same(
     hooks[2],
-    { id = "open", scope = "document", stage = "structure", reads = {}, writes = {} },
+    { id = "open", scope = "document", stage = "draft", reads = {}, writes = {} },
     "open"
   )
 end
@@ -575,14 +575,14 @@ function tests.bad_names_are_errors()
     plugin:hook({
       id = "x",
       scope = Scope.DOCUMENT,
-      stage = Stage.DECORATE,
+      stage = Stage.LAYOUT,
       reads = { "heading" },
       writes = {},
     }, function() end)
   end, "reads is a list")
   raises(function()
     plugin:hook(
-      { id = "x", scope = "galaxy", stage = Stage.DECORATE, reads = {}, writes = {} },
+      { id = "x", scope = "galaxy", stage = Stage.LAYOUT, reads = {}, writes = {} },
       function() end
     )
   end, "invalid declaration")
@@ -593,7 +593,7 @@ function tests.an_inspect_hook_returns_metadata_and_entries()
   plugin:hook({
     id = "toc",
     scope = Scope.DOCUMENT,
-    stage = Stage.DECORATE,
+    stage = Stage.LAYOUT,
     reads = {},
     writes = {
       lsdocs.metadata("toc"),
@@ -622,7 +622,7 @@ function tests.an_inspect_hook_cannot_return_a_document()
   plugin:hook({
     id = "toc",
     scope = Scope.DOCUMENT,
-    stage = Stage.DECORATE,
+    stage = Stage.LAYOUT,
     reads = {},
     writes = { lsdocs.metadata("toc") },
   }, function(params)
@@ -638,7 +638,7 @@ function tests.undeclared_writes_are_errors()
   plugin:hook({
     id = "toc",
     scope = Scope.DOCUMENT,
-    stage = Stage.DECORATE,
+    stage = Stage.LAYOUT,
     reads = {},
     writes = { lsdocs.metadata("toc") },
   }, function()
@@ -648,7 +648,7 @@ function tests.undeclared_writes_are_errors()
     lsdocs.call(plugin, "hook/document", { hook = "toc", document = doc("a") })
   end, "other")
   plugin:hook(
-    { id = "more", scope = Scope.DOCUMENT, stage = Stage.DECORATE, reads = {}, writes = {} },
+    { id = "more", scope = Scope.DOCUMENT, stage = Stage.LAYOUT, reads = {}, writes = {} },
     function()
       return { entries = { undeclared = { 1 } } }
     end
@@ -663,7 +663,7 @@ function tests.a_rewrite_hook_returns_the_document()
   plugin:hook({
     id = "shout",
     scope = Scope.DOCUMENT,
-    stage = Stage.DECORATE,
+    stage = Stage.LAYOUT,
     reads = { Node.TEXT },
     writes = { Node.TEXT },
   }, function(params)
@@ -676,7 +676,7 @@ function tests.a_rewrite_hook_returns_the_document()
   plugin:hook({
     id = "any",
     scope = Scope.DOCUMENT,
-    stage = Stage.DECORATE,
+    stage = Stage.LAYOUT,
     reads = {},
     writes = { lsdocs.ALL_NODES },
   }, function(params)
@@ -694,7 +694,7 @@ function tests.a_project_hook_reads_entries_through_the_context()
   plugin:hook({
     id = "tree",
     scope = Scope.PROJECT,
-    stage = Stage.RESOLVE,
+    stage = Stage.EDIT,
     reads = { headings },
     writes = { lsdocs.Collection("tree", { list = "string" }) },
   }, function(params, ctx)
@@ -719,7 +719,7 @@ function tests.reading_an_undeclared_or_undelivered_collection_fails()
   plugin:hook({
     id = "tree",
     scope = Scope.PROJECT,
-    stage = Stage.RESOLVE,
+    stage = Stage.EDIT,
     reads = {},
     writes = {},
   }, function(_, ctx)
@@ -731,7 +731,7 @@ function tests.reading_an_undeclared_or_undelivered_collection_fails()
   plugin:hook({
     id = "late",
     scope = Scope.PROJECT,
-    stage = Stage.RESOLVE,
+    stage = Stage.EDIT,
     reads = { lsdocs.Collection("later") },
     writes = {},
   }, function(_, ctx)

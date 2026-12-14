@@ -8,7 +8,7 @@ and a :class:`Context`, and returns the result::
 
     plugin = Plugin("shout", "0.1.0")
 
-    @plugin.hook("shout", scope=Scope.DOCUMENT, stage=Stage.DECORATE,
+    @plugin.hook("shout", scope=Scope.DOCUMENT, stage=Stage.LAYOUT,
                  reads=[Node.TEXT], writes=[Node.TEXT])
     def shout(params, ctx):
         doc = params["document"]
@@ -53,7 +53,7 @@ Shorthand results: ``parse`` handlers may return just the document;
 Handlers may be ``async def``: coroutines run on one event loop shared by
 all calls, so loop-bound objects (client sessions, locks) can be reused::
 
-    @plugin.hook("check-links", scope=Scope.DOCUMENT, stage=Stage.DECORATE,
+    @plugin.hook("check-links", scope=Scope.DOCUMENT, stage=Stage.LAYOUT,
                  reads=[Node.LINK], writes=[Metadata("broken-links")])
     async def check_links(params, ctx):
         async with session.head(url) as response: ...
@@ -106,14 +106,16 @@ class Scope(enum.Enum):
 class Stage(enum.Enum):
     """The phase of the build a hook runs in; stages run in this order."""
 
-    STRUCTURE = "structure"
-    """Shapes the document tree."""
-    RESOLVE = "resolve"
-    """Resolves references and collects project data."""
-    DECORATE = "decorate"
-    """Adds to the resolved documents."""
-    ASSEMBLE = "assemble"
-    """Puts together what rendering needs."""
+    DRAFT = "draft"
+    """Bring in content: add documents, expand placeholders."""
+    EDIT = "edit"
+    """Check references and turn them into links."""
+    LAYOUT = "layout"
+    """Presentation on the final tree: toc, nav, highlighting."""
+    INDEX = "index"
+    """After render: project files that point into every page."""
+    AUDIT = "audit"
+    """After index: checks on what goes out."""
 
 
 # One member per core node kind (``Node.SECTION``, ``Node.LIST_ITEM``, ...),
@@ -282,7 +284,8 @@ class Plugin:
         ``before`` and ``after`` are hooks it must run before or after, as
         ``"<plugin>/<id>"`` or ``"<plugin>/*"``. See the module docs for
         what the handler gets and returns."""
-        decl: dict[str, Any] = {"id": id, "scope": scope.value, "stage": stage.value}
+        # Stage(...) takes the enum or its value, and names an unknown stage.
+        decl: dict[str, Any] = {"id": id, "scope": scope.value, "stage": Stage(stage).value}
         if reads is not None:
             decl["reads"] = _data_list(reads)
         if writes is not None:

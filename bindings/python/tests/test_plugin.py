@@ -41,14 +41,14 @@ def make_plugin():
         # Bare document shorthand, without `source`.
         return {"children": [text(line) for line in params["text"].splitlines()]}
 
-    @plugin.hook("count", scope=Scope.DOCUMENT, stage=Stage.STRUCTURE, reads=[], writes=[COUNTS])
+    @plugin.hook("count", scope=Scope.DOCUMENT, stage=Stage.DRAFT, reads=[], writes=[COUNTS])
     def count(params, ctx):
         return {"entries": {"counts": [{"n": len(params["document"]["children"])}]}}
 
     @plugin.hook(
         "shout",
         scope=Scope.DOCUMENT,
-        stage=Stage.DECORATE,
+        stage=Stage.LAYOUT,
         reads=[Node.TEXT, COUNTS],
         writes=[Node.TEXT],
     )
@@ -82,8 +82,8 @@ def test_capabilities_follow_the_handlers():
         "max_concurrency": 1,
     }
     assert [(h["id"], h["scope"], h["stage"]) for h in hooks] == [
-        ("count", "document", "structure"),
-        ("shout", "document", "decorate"),
+        ("count", "document", "draft"),
+        ("shout", "document", "layout"),
     ]
     assert {"node": "text"} in hooks[1]["reads"]
     assert Plugin("empty").capabilities == {"max_concurrency": 1}
@@ -126,7 +126,7 @@ def test_render_strings_and_bytes():
 def test_project_hook_writes_files_from_pages(tmp_path):
     plugin = make_plugin()
 
-    @plugin.hook("files", scope=Scope.PROJECT, stage=Stage.ASSEMBLE, reads=[PAGES], writes=[FILES])
+    @plugin.hook("files", scope=Scope.PROJECT, stage=Stage.INDEX, reads=[PAGES], writes=[FILES])
     async def site_files(params, ctx):
         paths = [e["value"]["path"] for e in ctx.entries(PAGES)]
         # File content is bytes, or a file in the stash.
@@ -159,7 +159,7 @@ def test_project_hook_writes_files_from_pages(tmp_path):
 def test_stash_paths_stay_inside(tmp_path):
     plugin = Plugin("p")
 
-    @plugin.hook("t", scope=Scope.PROJECT, stage=Stage.ASSEMBLE, reads=[], writes=[])
+    @plugin.hook("t", scope=Scope.PROJECT, stage=Stage.INDEX, reads=[], writes=[])
     def write(params, ctx):
         assert ctx.stash.dir == str(tmp_path)
         assert ctx.stash.read(ctx.stash.write("a.txt", b"x")) == b"x"
@@ -176,7 +176,7 @@ def test_collection_round_trip():
     @p.hook(
         "count",
         scope=Scope.DOCUMENT,
-        stage=Stage.RESOLVE,
+        stage=Stage.EDIT,
         reads=[],
         writes=[{"collection": {"name": "counts", "shape": shape}}],
     )
@@ -186,7 +186,7 @@ def test_collection_round_trip():
     @p.hook(
         "sum",
         scope=Scope.PROJECT,
-        stage=Stage.RESOLVE,
+        stage=Stage.EDIT,
         reads=[{"collection": {"name": "counts", "shape": shape}}],
         writes=[],
     )
@@ -205,15 +205,15 @@ def test_collection_round_trip():
 def test_missing_writes_is_an_error():
     plugin = Plugin("p")
     with pytest.raises(ValueError, match="hook `toc` must declare `writes`"):
-        plugin.hook("toc", scope=Scope.DOCUMENT, stage=Stage.DECORATE, reads=[Node.HEADING])
+        plugin.hook("toc", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, reads=[Node.HEADING])
     with pytest.raises(ValueError, match="hook `toc` must declare `reads`"):
-        plugin.hook("toc", scope=Scope.DOCUMENT, stage=Stage.DECORATE, writes=[])
+        plugin.hook("toc", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, writes=[])
 
 
 def test_is_unread_is_false_until_initialized():
     plugin = Plugin("p")
 
-    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE, reads=[], writes=[COUNTS])
+    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, reads=[], writes=[COUNTS])
     def count(params, ctx):
         assert ctx.is_unread(COUNTS) is False
         assert ctx.is_unread("counts") is False
@@ -256,7 +256,7 @@ def test_parsers_declare_builtins():
 def test_context_settings_progress_and_diagnostics():
     plugin = Plugin("ctx")
 
-    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE, **REWRITE)
+    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, **REWRITE)
     def apply(params, ctx):
         ctx.progress("halfway", 50)
         ctx.diagnostic({"severity": "warning", "message": "careful", "code": "x"})
@@ -274,7 +274,7 @@ def test_context_settings_progress_and_diagnostics():
 def test_exceptions_carry_their_traceback():
     plugin = Plugin("broken")
 
-    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE, **REWRITE)
+    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, **REWRITE)
     def apply(params, ctx):
         raise ValueError("no good")
 
@@ -289,7 +289,7 @@ def test_exceptions_carry_their_traceback():
 def test_invalid_results_are_reported():
     plugin = Plugin("bad")
 
-    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE, **REWRITE)
+    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, **REWRITE)
     def apply(params, ctx):
         return {"document": "not a document"}
 
@@ -300,7 +300,7 @@ def test_invalid_results_are_reported():
 def test_unsupported_values_are_rejected():
     plugin = Plugin("bad")
 
-    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE, **REWRITE)
+    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, **REWRITE)
     def apply(params, ctx):
         return {"document": object()}
 
@@ -308,10 +308,19 @@ def test_unsupported_values_are_rejected():
         testing.hook_document(plugin, "t", doc())
 
 
+def test_old_stage_names_are_refused():
+    plugin = Plugin("old")
+    with pytest.raises(ValueError, match="structure"):
+
+        @plugin.hook("t", scope=Scope.DOCUMENT, stage="structure", **REWRITE)
+        def apply(params, ctx):
+            return {}
+
+
 def test_bad_log_level():
     plugin = Plugin("bad")
 
-    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE, **REWRITE)
+    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, **REWRITE)
     def apply(params, ctx):
         ctx.log("loud", "x")
 
@@ -330,12 +339,12 @@ def test_async_handlers_in_every_phase():
         await asyncio.sleep(0)
         return {"children": [text(params["text"])]}
 
-    @plugin.hook("count", scope=Scope.DOCUMENT, stage=Stage.STRUCTURE, reads=[], writes=[Metadata("n")])
+    @plugin.hook("count", scope=Scope.DOCUMENT, stage=Stage.DRAFT, reads=[], writes=[Metadata("n")])
     async def count(params, ctx):
         await asyncio.sleep(0)
         return {"metadata": {"n": "counted"}}
 
-    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE, **REWRITE)
+    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, **REWRITE)
     async def apply(params, ctx):
         await asyncio.sleep(0.01)
         ctx.info("from a coroutine")
@@ -358,7 +367,7 @@ def test_one_loop_is_shared_across_calls():
     loops = []
     state = {}
 
-    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE, **REWRITE)
+    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, **REWRITE)
     async def apply(params, ctx):
         loops.append(asyncio.get_running_loop())
         # A loop-bound object created in one call must work in the next.
@@ -378,7 +387,7 @@ def test_sync_handlers_returning_awaitables_are_awaited():
     async def later(document):
         return document
 
-    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE, **REWRITE)
+    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, **REWRITE)
     def apply(params, ctx):
         return later(params["document"])
 
@@ -388,7 +397,7 @@ def test_sync_handlers_returning_awaitables_are_awaited():
 def test_async_exceptions_carry_their_traceback():
     plugin = Plugin("broken-async")
 
-    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE, **REWRITE)
+    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, **REWRITE)
     async def apply(params, ctx):
         await asyncio.sleep(0)
         raise KeyError("missing")
@@ -403,7 +412,7 @@ def test_async_exceptions_carry_their_traceback():
 def test_async_calls_overlap_and_release_the_gil():
     plugin = Plugin("overlap", max_concurrency=2)
 
-    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE, **REWRITE)
+    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, **REWRITE)
     async def apply(params, ctx):
         await asyncio.sleep(0.3)
         return params["document"]
@@ -426,7 +435,7 @@ def test_config_files_are_read_at_initialize(tmp_path):
     settings.write_bytes(b"depth = 4\n")
     plugin = Plugin("cfg", "1.0", config_files=["acme/{name}/settings.toml", "acme/{name}/x.ini"])
 
-    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.DECORATE, reads=[Node.TEXT], writes=[Node.TEXT])
+    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, reads=[Node.TEXT], writes=[Node.TEXT])
     def apply(params, ctx):
         ctx.info(repr(ctx.settings))
         return params["document"]
@@ -447,7 +456,7 @@ def test_hook_declaration_is_sent():
     @plugin.hook(
         "toc",
         scope=Scope.DOCUMENT,
-        stage=Stage.DECORATE,
+        stage=Stage.LAYOUT,
         reads=[Node.SECTION, Node.HEADING],
         writes=[Metadata("toc")],
     )
@@ -458,7 +467,7 @@ def test_hook_declaration_is_sent():
         {
             "id": "toc",
             "scope": "document",
-            "stage": "decorate",
+            "stage": "layout",
             "reads": [{"node": "section"}, {"node": "heading"}],
             "writes": [{"metadata": "toc"}],
         }
@@ -471,7 +480,7 @@ def test_every_kind_of_data_and_ordering_is_declared():
     @plugin.hook(
         "all",
         scope=Scope.PROJECT,
-        stage=Stage.ASSEMBLE,
+        stage=Stage.INDEX,
         reads=[Custom("mermaid"), Directive("note"), Role("py:*"), PAGES, {"node": "*"}],
         writes=[DOCUMENTS],
         before=["q/*"],
@@ -480,7 +489,7 @@ def test_every_kind_of_data_and_ordering_is_declared():
     def run(params, ctx):
         return None
 
-    @plugin.hook("open", scope=Scope.DOCUMENT, stage=Stage.STRUCTURE, reads=[], writes=[])
+    @plugin.hook("open", scope=Scope.DOCUMENT, stage=Stage.DRAFT, reads=[], writes=[])
     def open_(params, ctx):
         return None
 
@@ -488,7 +497,7 @@ def test_every_kind_of_data_and_ordering_is_declared():
     assert all_ == {
         "id": "all",
         "scope": "project",
-        "stage": "assemble",
+        "stage": "index",
         "reads": [
             {"node": "custom:mermaid"},
             {"directive": "note"},
@@ -501,7 +510,7 @@ def test_every_kind_of_data_and_ordering_is_declared():
         "after": ["q/x"],
     }
     # Empty lists: it reads and writes nothing.
-    assert open_decl == {"id": "open", "scope": "document", "stage": "structure", "reads": [], "writes": []}
+    assert open_decl == {"id": "open", "scope": "document", "stage": "draft", "reads": [], "writes": []}
 
 
 def test_node_kinds_come_from_the_sdk():
@@ -526,7 +535,7 @@ def test_bad_names_are_value_errors():
 def test_reads_must_be_data():
     plugin = Plugin("p")
     with pytest.raises(TypeError):
-        plugin.hook("x", scope=Scope.DOCUMENT, stage=Stage.DECORATE, reads=["heading"], writes=[])
+        plugin.hook("x", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, reads=["heading"], writes=[])
 
 
 def test_inspect_hook_returns_metadata_and_entries():
@@ -535,7 +544,7 @@ def test_inspect_hook_returns_metadata_and_entries():
     @plugin.hook(
         "toc",
         scope=Scope.DOCUMENT,
-        stage=Stage.DECORATE,
+        stage=Stage.LAYOUT,
         reads=[],
         writes=[Metadata("toc"), Metadata("old"), Collection("headings", "integer")],
     )
@@ -559,7 +568,7 @@ def test_inspect_hook_returns_metadata_and_entries():
 def test_inspect_hook_cannot_return_a_document():
     plugin = Plugin("p")
 
-    @plugin.hook("toc", scope=Scope.DOCUMENT, stage=Stage.DECORATE, reads=[], writes=[Metadata("toc")])
+    @plugin.hook("toc", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, reads=[], writes=[Metadata("toc")])
     def toc(params, ctx):
         return params["document"]
 
@@ -570,14 +579,14 @@ def test_inspect_hook_cannot_return_a_document():
 def test_undeclared_writes_are_errors():
     plugin = Plugin("p")
 
-    @plugin.hook("toc", scope=Scope.DOCUMENT, stage=Stage.DECORATE, reads=[], writes=[Metadata("toc")])
+    @plugin.hook("toc", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, reads=[], writes=[Metadata("toc")])
     def toc(params, ctx):
         return {"metadata": {"other": 1}}
 
     with pytest.raises(RuntimeError, match="other"):
         testing.hook_document(plugin, "toc", doc("a"))
 
-    @plugin.hook("more", scope=Scope.DOCUMENT, stage=Stage.DECORATE, reads=[], writes=[])
+    @plugin.hook("more", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, reads=[], writes=[])
     def more(params, ctx):
         return {"entries": {"undeclared": [1]}}
 
@@ -588,7 +597,7 @@ def test_undeclared_writes_are_errors():
 def test_rewrite_hook_returns_the_document():
     plugin = Plugin("p")
 
-    @plugin.hook("shout", scope=Scope.DOCUMENT, stage=Stage.DECORATE, reads=[Node.TEXT], writes=[Node.TEXT])
+    @plugin.hook("shout", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, reads=[Node.TEXT], writes=[Node.TEXT])
     def shout(params, ctx):
         document = params["document"]
         for node in document["children"]:
@@ -606,7 +615,7 @@ def test_project_hook_reads_entries_through_the_context():
     @plugin.hook(
         "tree",
         scope=Scope.PROJECT,
-        stage=Stage.RESOLVE,
+        stage=Stage.EDIT,
         reads=[headings],
         writes=[Collection("tree", {"list": "string"})],
     )
@@ -622,7 +631,7 @@ def test_project_hook_reads_entries_through_the_context():
 def test_reading_an_undeclared_collection_fails():
     plugin = Plugin("p")
 
-    @plugin.hook("tree", scope=Scope.PROJECT, stage=Stage.RESOLVE, reads=[], writes=[])
+    @plugin.hook("tree", scope=Scope.PROJECT, stage=Stage.EDIT, reads=[], writes=[])
     def tree(params, ctx):
         ctx.entries("headings")
 
@@ -633,7 +642,7 @@ def test_reading_an_undeclared_collection_fails():
 def test_async_hooks_run():
     plugin = Plugin("p")
 
-    @plugin.hook("toc", scope=Scope.DOCUMENT, stage=Stage.DECORATE, reads=[], writes=[Metadata("n")])
+    @plugin.hook("toc", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, reads=[], writes=[Metadata("n")])
     async def toc(params, ctx):
         await asyncio.sleep(0)
         return {"metadata": {"n": 1}}

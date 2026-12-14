@@ -8,7 +8,7 @@ const { definePlugin, Node, Scope, Stage } = require('@lsdocs/plugin')
 const plugin = definePlugin({ name: 'shout', version: '0.1.0' })
 
 plugin.hook(
-  { id: 'shout', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [Node.TEXT], writes: [Node.TEXT] },
+  { id: 'shout', scope: Scope.DOCUMENT, stage: Stage.LAYOUT, reads: [Node.TEXT], writes: [Node.TEXT] },
   (params) => {
     for (const node of params.document.children) {
       if (node.type === 'text') node.value = node.value.toUpperCase()

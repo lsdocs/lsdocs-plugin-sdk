@@ -13,7 +13,7 @@ local plugin = lsdocs.plugin("shout", "0.1.0")
 plugin:hook({
   id = "shout",
   scope = lsdocs.Scope.DOCUMENT,
-  stage = lsdocs.Stage.DECORATE,
+  stage = lsdocs.Stage.LAYOUT,
   reads = { lsdocs.Node.TEXT },
   writes = { lsdocs.Node.TEXT },
 }, function(params, ctx)
@@ -38,7 +38,7 @@ The site config runs it like any plugin: `command = ["lua", "shout.lua"]`.
   (`"lsdocs/{name}/settings.toml"`).
 - Hooks: `plugin:hook({ id=, scope=, stage=, reads=, writes=, before=,
   after= }, f)`. `scope` is `lsdocs.Scope.DOCUMENT` or `.PROJECT`, `stage`
-  one of `lsdocs.Stage.STRUCTURE`, `.RESOLVE`, `.DECORATE`, `.ASSEMBLE`.
+  one of `lsdocs.Stage.DRAFT`, `.EDIT`, `.LAYOUT`, `.INDEX`, `.AUDIT`.
   `reads` and `writes` are required (`{}` for nothing) and list
   `lsdocs.Node.SECTION` (one member per core node kind),
   `lsdocs.custom(kind)`, `lsdocs.directive(name)`, `lsdocs.role(name)`

@@ -54,7 +54,7 @@ async function call(plugin, method, params = null, { project, site, settings, co
 /**
  * Runs every hook of `plugin` over `documents` as the host would: by
  * stage, then in declaration order (`before` and `after` are not
- * consulted, and `assemble` hooks do not run), delivering each collection
+ * consulted, and `index` and `audit` hooks do not run), delivering each collection
  * to its readers after its writers ran. Resolves to `{ documents,
  * diagnostics, collections, events, entries(name) }`.
  */

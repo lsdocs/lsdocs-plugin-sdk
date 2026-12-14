@@ -32,7 +32,7 @@ const doc = (...lines) => ({ source: 'a.txt', children: lines.map(text) })
 const REWRITE = { reads: [], writes: [ALL_NODES] }
 /** A plugin with one rewrite hook `t`. */
 const rewriting = (definition, handler) =>
-  definePlugin(definition).hook({ id: 't', scope: Scope.DOCUMENT, stage: Stage.DECORATE, ...REWRITE }, handler)
+  definePlugin(definition).hook({ id: 't', scope: Scope.DOCUMENT, stage: Stage.LAYOUT, ...REWRITE }, handler)
 
 function makePlugin() {
   const counts = new Collection('counts', { record: { n: 'integer' } })
@@ -56,14 +56,14 @@ function makePlugin() {
     },
   })
     .hook(
-      { id: 'count', scope: Scope.DOCUMENT, stage: Stage.STRUCTURE, reads: [], writes: [counts] },
+      { id: 'count', scope: Scope.DOCUMENT, stage: Stage.DRAFT, reads: [], writes: [counts] },
       (params) => ({ entries: { counts: [{ n: params.document.children.length }] } }),
     )
     .hook(
       {
         id: 'shout',
         scope: Scope.DOCUMENT,
-        stage: Stage.DECORATE,
+        stage: Stage.LAYOUT,
         reads: [Node.TEXT, counts],
         writes: [Node.TEXT],
       },
@@ -86,8 +86,8 @@ test('capabilities follow the handlers', () => {
   assert.deepEqual(
     hooks.map((h) => [h.id, h.scope, h.stage]),
     [
-      ['count', 'document', 'structure'],
-      ['shout', 'document', 'decorate'],
+      ['count', 'document', 'draft'],
+      ['shout', 'document', 'layout'],
     ],
   )
   assert.ok(hooks[1].reads.some((r) => r.node === 'text'))
@@ -137,7 +137,7 @@ test('a project hook writes files from pages', async () => {
     name: 'site',
     render: { formats: ['txt'], handler: () => 'page' },
   }).hook(
-    { id: 'files', scope: Scope.PROJECT, stage: Stage.ASSEMBLE, reads: [PAGES], writes: [FILES] },
+    { id: 'files', scope: Scope.PROJECT, stage: Stage.INDEX, reads: [PAGES], writes: [FILES] },
     async (_params, ctx) => {
       const paths = ctx.entries(PAGES).map((e) => e.value.path)
       // File content is bytes, or a file in the stash.
@@ -248,7 +248,7 @@ test('collections round-trip through run', async () => {
       {
         id: 'count',
         scope: Scope.DOCUMENT,
-        stage: Stage.RESOLVE,
+        stage: Stage.EDIT,
         reads: [],
         writes: [{ collection: { name: 'counts', shape } }],
       },
@@ -258,7 +258,7 @@ test('collections round-trip through run', async () => {
       {
         id: 'sum',
         scope: Scope.PROJECT,
-        stage: Stage.RESOLVE,
+        stage: Stage.EDIT,
         reads: [{ collection: { name: 'counts', shape } }],
         writes: [],
       },
@@ -281,11 +281,11 @@ test('collections round-trip through run', async () => {
 test('missing reads or writes is an error naming the hook', () => {
   const plugin = definePlugin({ name: 'p' })
   assert.throws(
-    () => plugin.hook({ id: 'toc', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [Node.HEADING] }, () => null),
+    () => plugin.hook({ id: 'toc', scope: Scope.DOCUMENT, stage: Stage.LAYOUT, reads: [Node.HEADING] }, () => null),
     /hook `toc` must declare `writes`/,
   )
   assert.throws(
-    () => plugin.hook({ id: 'toc', scope: Scope.DOCUMENT, stage: Stage.DECORATE, writes: [] }, () => null),
+    () => plugin.hook({ id: 'toc', scope: Scope.DOCUMENT, stage: Stage.LAYOUT, writes: [] }, () => null),
     /hook `toc` must declare `reads`/,
   )
 })
@@ -294,7 +294,7 @@ test('stash paths stay inside, and isUnread is false before initialized', async 
   const stash = fs.mkdtempSync(path.join(os.tmpdir(), 'lsdocs-node-stash-'))
   const counts = new Collection('counts', 'integer')
   const plugin = definePlugin({ name: 'p' }).hook(
-    { id: 't', scope: Scope.PROJECT, stage: Stage.ASSEMBLE, reads: [], writes: [counts] },
+    { id: 't', scope: Scope.PROJECT, stage: Stage.INDEX, reads: [], writes: [counts] },
     (_params, ctx) => {
       assert.equal(ctx.stash.dir, stash)
       assert.deepEqual([...ctx.stash.read(ctx.stash.write('a.txt', 'x'))], [120])
@@ -354,7 +354,7 @@ test('a hook declaration is sent', () => {
     {
       id: 'toc',
       scope: Scope.DOCUMENT,
-      stage: Stage.DECORATE,
+      stage: Stage.LAYOUT,
       reads: [Node.SECTION, Node.HEADING],
       writes: [metadata('toc')],
     },
@@ -364,7 +364,7 @@ test('a hook declaration is sent', () => {
     {
       id: 'toc',
       scope: 'document',
-      stage: 'decorate',
+      stage: 'layout',
       reads: [{ node: 'section' }, { node: 'heading' }],
       writes: [{ metadata: 'toc' }],
     },
@@ -377,7 +377,7 @@ test('every kind of data and ordering is declared', () => {
     {
       id: 'all',
       scope: Scope.PROJECT,
-      stage: Stage.ASSEMBLE,
+      stage: Stage.INDEX,
       reads: [custom('mermaid'), directive('note'), role('py:*'), PAGES, { node: '*' }],
       writes: [DOCUMENTS],
       before: ['q/*'],
@@ -385,19 +385,19 @@ test('every kind of data and ordering is declared', () => {
     },
     () => null,
   )
-  plugin.hook({ id: 'open', scope: Scope.DOCUMENT, stage: Stage.STRUCTURE, reads: [], writes: [] }, () => null)
+  plugin.hook({ id: 'open', scope: Scope.DOCUMENT, stage: Stage.DRAFT, reads: [], writes: [] }, () => null)
   const [all, open] = plugin.capabilities.hooks
   assert.deepEqual(all, {
     id: 'all',
     scope: 'project',
-    stage: 'assemble',
+    stage: 'index',
     reads: [{ node: 'custom:mermaid' }, { directive: 'note' }, { role: 'py:*' }, { ...PAGES }, { node: '*' }],
     writes: [{ documents: {} }],
     before: ['q/*'],
     after: ['q/x'],
   })
   // Empty lists: it reads and writes nothing.
-  assert.deepEqual(open, { id: 'open', scope: 'document', stage: 'structure', reads: [], writes: [] })
+  assert.deepEqual(open, { id: 'open', scope: 'document', stage: 'draft', reads: [], writes: [] })
 })
 
 test('node kinds come from the SDK', () => {
@@ -416,16 +416,16 @@ test('bad names are type errors', () => {
   assert.throws(
     () =>
       plugin.hook(
-        { id: 'x', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: ['heading'], writes: [] },
+        { id: 'x', scope: Scope.DOCUMENT, stage: Stage.LAYOUT, reads: ['heading'], writes: [] },
         () => null,
       ),
     TypeError,
   )
   assert.throws(
-    () => plugin.hook({ id: 'x', scope: 'galaxy', stage: Stage.DECORATE, ...REWRITE }, () => null),
+    () => plugin.hook({ id: 'x', scope: 'galaxy', stage: Stage.LAYOUT, ...REWRITE }, () => null),
     TypeError,
   )
-  assert.throws(() => plugin.hook({ id: 'x', scope: Scope.DOCUMENT, stage: Stage.DECORATE, ...REWRITE }, 5), TypeError)
+  assert.throws(() => plugin.hook({ id: 'x', scope: Scope.DOCUMENT, stage: Stage.LAYOUT, ...REWRITE }, 5), TypeError)
 })
 
 test('an inspect hook returns metadata and entries', async () => {
@@ -434,7 +434,7 @@ test('an inspect hook returns metadata and entries', async () => {
     {
       id: 'toc',
       scope: Scope.DOCUMENT,
-      stage: Stage.DECORATE,
+      stage: Stage.LAYOUT,
       reads: [],
       writes: [metadata('toc'), metadata('old'), new Collection('headings', 'integer')],
     },
@@ -455,7 +455,7 @@ test('an inspect hook returns metadata and entries', async () => {
 test('an inspect hook cannot return a document', async () => {
   const plugin = definePlugin({ name: 'p' })
   plugin.hook(
-    { id: 'toc', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [], writes: [metadata('toc')] },
+    { id: 'toc', scope: Scope.DOCUMENT, stage: Stage.LAYOUT, reads: [], writes: [metadata('toc')] },
     (params) => params.document,
   )
   await assert.rejects(testing.hookDocument(plugin, 'toc', doc('a')), /toc.*cannot return a document/)
@@ -464,11 +464,11 @@ test('an inspect hook cannot return a document', async () => {
 test('undeclared writes are errors', async () => {
   const plugin = definePlugin({ name: 'p' })
   plugin.hook(
-    { id: 'toc', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [], writes: [metadata('toc')] },
+    { id: 'toc', scope: Scope.DOCUMENT, stage: Stage.LAYOUT, reads: [], writes: [metadata('toc')] },
     () => ({ metadata: { other: 1 } }),
   )
   await assert.rejects(testing.hookDocument(plugin, 'toc', doc('a')), /other/)
-  plugin.hook({ id: 'more', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [], writes: [] }, () => ({
+  plugin.hook({ id: 'more', scope: Scope.DOCUMENT, stage: Stage.LAYOUT, reads: [], writes: [] }, () => ({
     entries: { undeclared: [1] },
   }))
   await assert.rejects(testing.hookDocument(plugin, 'more', doc('a')), /undeclared/)
@@ -477,14 +477,14 @@ test('undeclared writes are errors', async () => {
 test('a rewrite hook returns the document', async () => {
   const plugin = definePlugin({ name: 'p' })
   plugin.hook(
-    { id: 'shout', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [Node.TEXT], writes: [Node.TEXT] },
+    { id: 'shout', scope: Scope.DOCUMENT, stage: Stage.LAYOUT, reads: [Node.TEXT], writes: [Node.TEXT] },
     (params) => {
       for (const node of params.document.children) node.value = node.value.toUpperCase()
       return params.document
     },
   )
   // Writing every node kind makes it a rewrite hook too.
-  plugin.hook({ id: 'any', scope: Scope.DOCUMENT, stage: Stage.DECORATE, ...REWRITE }, async (params) => ({
+  plugin.hook({ id: 'any', scope: Scope.DOCUMENT, stage: Stage.LAYOUT, ...REWRITE }, async (params) => ({
     document: params.document,
   }))
   const { result } = await testing.hookDocument(plugin, 'shout', doc('a'))
@@ -500,7 +500,7 @@ test('a project hook reads entries through the context', async () => {
     {
       id: 'tree',
       scope: Scope.PROJECT,
-      stage: Stage.RESOLVE,
+      stage: Stage.EDIT,
       reads: [headings],
       writes: [new Collection('tree', { list: 'string' })],
     },
@@ -519,12 +519,12 @@ test('a project hook reads entries through the context', async () => {
 
 test('reading an undeclared or undelivered collection fails', async () => {
   const plugin = definePlugin({ name: 'p' })
-  plugin.hook({ id: 'tree', scope: Scope.PROJECT, stage: Stage.RESOLVE, reads: [], writes: [] }, (_p, ctx) => {
+  plugin.hook({ id: 'tree', scope: Scope.PROJECT, stage: Stage.EDIT, reads: [], writes: [] }, (_p, ctx) => {
     ctx.entries('headings')
   })
   await assert.rejects(testing.hookProject(plugin, 'tree', { collections: { headings: [] } }), /headings/)
   plugin.hook(
-    { id: 'late', scope: Scope.PROJECT, stage: Stage.RESOLVE, reads: [new Collection('later')], writes: [] },
+    { id: 'late', scope: Scope.PROJECT, stage: Stage.EDIT, reads: [new Collection('later')], writes: [] },
     (_p, ctx) => {
       ctx.entries('later')
     },

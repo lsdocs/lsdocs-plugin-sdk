@@ -90,7 +90,7 @@ def link_list(items: list[dict[str, Any]]) -> Node:
 @plugin.hook(
     "toc",
     scope=Scope.DOCUMENT,
-    stage=Stage.DECORATE,
+    stage=Stage.LAYOUT,
     reads=[Kind.SECTION, Kind.HEADING],
     writes=[
         Metadata("toc"),

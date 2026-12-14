@@ -64,20 +64,20 @@
 //!
 //! let plugin = Plugin::new("transform-nav", "1.0.0")
 //!     .hook(
-//!         Hook::document("entries", Stage::Decorate)
+//!         Hook::document("entries", Stage::Layout)
 //!             .reads_nodes([Kind::Section])
 //!             .reads_metadata(&["title"])
 //!             .writes(&NAV_ENTRIES),
 //!         Entries,
 //!     )
 //!     .hook(
-//!         Hook::project("tree", Stage::Decorate)
+//!         Hook::project("tree", Stage::Layout)
 //!             .reads(&NAV_ENTRIES)
 //!             .writes(&NAV_TREE),
 //!         Tree,
 //!     )
 //!     .hook(
-//!         Hook::document("apply", Stage::Decorate)
+//!         Hook::document("apply", Stage::Layout)
 //!             .reads(&NAV_TREE)
 //!             .writes_metadata(&["nav"]),
 //!         Apply,
@@ -103,7 +103,7 @@
 //! }
 //!
 //! // `Hook::document` alone is a `Hook<Inspect>`: no node kind is written.
-//! let _ = Plugin::new("shout", "1.0.0").hook(Hook::document("shout", Stage::Decorate), Shout);
+//! let _ = Plugin::new("shout", "1.0.0").hook(Hook::document("shout", Stage::Layout), Shout);
 //! ```
 //!
 //! and an entry must have the collection's type:
@@ -354,7 +354,7 @@ impl<T> fmt::Debug for Collection<T> {
 }
 
 /// The host's `pages` collection: one entry per rendered page, read by
-/// [`Stage::Assemble`] hooks.
+/// [`Stage::Index`] and [`Stage::Audit`] hooks.
 pub const PAGES: Collection<RenderedPage> = Collection::new(lsdocs_protocol::PAGES);
 
 /// The host's `files` collection: files the host writes to the output at
@@ -1262,7 +1262,7 @@ mod tests {
 
     #[test]
     fn collection_items_carry_their_shape() {
-        let decl = Hook::project("css", Stage::Decorate).writes(&ASSETS).decl();
+        let decl = Hook::project("css", Stage::Layout).writes(&ASSETS).decl();
         assert_eq!(
             serde_json::to_value(&decl.writes).unwrap(),
             json!([{"collection": {"name": "html-assets", "shape": Asset::shape()}}])
@@ -1273,7 +1273,7 @@ mod tests {
 
     #[test]
     fn declarations_always_carry_reads_and_writes() {
-        let json = serde_json::to_value(Hook::project("p", Stage::Assemble).decl()).unwrap();
+        let json = serde_json::to_value(Hook::project("p", Stage::Index).decl()).unwrap();
         assert_eq!(json["reads"], json!([]));
         assert_eq!(json["writes"], json!([]));
     }
@@ -1299,7 +1299,7 @@ mod tests {
 
     #[test]
     fn role_patterns_in_declarations() {
-        let decl = Hook::document("r", Stage::Resolve)
+        let decl = Hook::document("r", Stage::Edit)
             .reads_role("py:*")
             .reads_directive("note")
             .writes_role("py:*")
@@ -1335,11 +1335,9 @@ mod tests {
     #[test]
     fn reads_documents_wire_json() {
         for hook in [
-            Hook::project("p", Stage::Assemble).reads_documents().decl(),
-            Hook::document("d", Stage::Structure)
-                .reads_documents()
-                .decl(),
-            Hook::document("r", Stage::Structure)
+            Hook::project("p", Stage::Index).reads_documents().decl(),
+            Hook::document("d", Stage::Draft).reads_documents().decl(),
+            Hook::document("r", Stage::Draft)
                 .writes_all_nodes()
                 .reads_documents()
                 .decl(),
