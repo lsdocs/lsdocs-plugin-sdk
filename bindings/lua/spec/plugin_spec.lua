@@ -519,8 +519,7 @@ function tests.every_kind_of_data_and_ordering_is_declared()
       lsdocs.ALL_NODES,
     },
     writes = { lsdocs.DOCUMENTS },
-    before = { "q/*" },
-    after = { "q/x" },
+    priority = lsdocs.Priority.LATE,
   }, function() end)
   plugin:hook(
     { id = "open", scope = Scope.DOCUMENT, stage = Stage.DRAFT, reads = {}, writes = {} },
@@ -540,8 +539,7 @@ function tests.every_kind_of_data_and_ordering_is_declared()
       { node = "*" },
     },
     writes = { { documents = {} } },
-    before = { "q/*" },
-    after = { "q/x" },
+    priority = 700,
   }, "all")
   -- Empty lists: it reads and writes nothing.
   same(
@@ -549,6 +547,45 @@ function tests.every_kind_of_data_and_ordering_is_declared()
     { id = "open", scope = "document", stage = "draft", reads = {}, writes = {} },
     "open"
   )
+end
+
+function tests.priority_and_the_generate_stage()
+  local plugin = lsdocs.plugin("p")
+  plugin:hook({
+    id = "g",
+    scope = Scope.PROJECT,
+    stage = Stage.GENERATE,
+    priority = lsdocs.Priority.EARLY,
+    reads = {},
+    writes = { lsdocs.DOCUMENTS },
+  }, function() end)
+  local g = plugin:capabilities().hooks[1]
+  same({ g.stage, g.priority }, { "generate", 300 }, "g")
+  local P = lsdocs.Priority
+  same({ P.FIRST, P.EARLY, P.NORMAL, P.LATE, P.LAST }, { 100, 300, 500, 700, 900 }, "Priority")
+end
+
+function tests.documents_are_write_only_and_after_is_gone()
+  local plugin = lsdocs.plugin("p")
+  raises(function()
+    plugin:hook({
+      id = "d",
+      scope = Scope.DOCUMENT,
+      stage = Stage.DRAFT,
+      reads = { lsdocs.DOCUMENTS },
+      writes = {},
+    }, function() end)
+  end, "documents is write-only")
+  raises(function()
+    plugin:hook({
+      id = "d",
+      scope = Scope.DOCUMENT,
+      stage = Stage.DRAFT,
+      reads = {},
+      writes = {},
+      after = { "x/y" },
+    }, function() end)
+  end, "`after` was removed")
 end
 
 function tests.node_kinds_come_from_the_sdk()

@@ -105,8 +105,8 @@ def run(
     stash: str | None = None,
 ) -> Run:
     """Runs every hook of ``plugin`` over ``documents`` as the host would:
-    by stage, then in declaration order (``before`` and ``after`` are not
-    consulted, and ``index`` and ``audit`` hooks do not run), delivering each
+    by stage, then priority, then declaration order (``index`` and
+    ``audit`` hooks do not run), delivering each
     collection to its readers after its writers ran; a collection nobody
     writes is delivered empty. Entries are not checked against shapes.
     The other arguments are :func:`call`'s."""

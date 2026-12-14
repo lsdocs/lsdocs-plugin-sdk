@@ -501,6 +501,13 @@ pub fn hook_decl(value: Value) -> Result<HookDecl, String> {
         .get("id")
         .and_then(Value::as_str)
         .map_or_else(|| "?".to_owned(), str::to_owned);
+    for key in ["before", "after"] {
+        if value.get(key).is_some() {
+            return Err(format!(
+                "hook `{id}`: `{key}` was removed in protocol 1.0-rc.5; use `priority` to order hooks within a stage"
+            ));
+        }
+    }
     for key in ["reads", "writes"] {
         match value.get(key) {
             Some(Value::Array(_)) => {}
@@ -871,6 +878,27 @@ mod tests {
                 "reads": [], "writes": []}))
             .is_ok()
         );
+    }
+
+    #[test]
+    fn priority_and_removed_fields() {
+        let decl = hook_decl(json!({"id": "t", "scope": "document", "stage": "generate",
+            "priority": 700, "reads": [], "writes": []}))
+        .unwrap();
+        assert_eq!(
+            (decl.stage, decl.priority),
+            (lsdocs_plugin_sdk::protocol::Stage::Generate, 700)
+        );
+        for key in ["before", "after"] {
+            let err = hook_decl(json!({"id": "t", "scope": "document", "stage": "edit",
+                "reads": [], "writes": [], key: ["x/y"]}))
+            .unwrap_err();
+            assert!(err.contains(&format!("`{key}` was removed")), "{err}");
+        }
+        let err = hook_decl(json!({"id": "t", "scope": "document", "stage": "edit",
+            "reads": [{"documents": {}}], "writes": []}))
+        .unwrap_err();
+        assert!(err.contains("documents is write-only"), "{err}");
     }
 
     #[test]

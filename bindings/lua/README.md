@@ -36,9 +36,11 @@ The site config runs it like any plugin: `command = ["lua", "shout.lua"]`.
   lists the settings files the plugin reads, relative to `.config/`, with
   `{name}` for its name in the site config
   (`"lsdocs/{name}/settings.toml"`).
-- Hooks: `plugin:hook({ id=, scope=, stage=, reads=, writes=, before=,
-  after= }, f)`. `scope` is `lsdocs.Scope.DOCUMENT` or `.PROJECT`, `stage`
-  one of `lsdocs.Stage.DRAFT`, `.EDIT`, `.LAYOUT`, `.INDEX`, `.AUDIT`.
+- Hooks: `plugin:hook({ id=, scope=, stage=, priority=, reads=, writes= },
+  f)`. `scope` is `lsdocs.Scope.DOCUMENT` or `.PROJECT`, `stage` one of
+  `lsdocs.Stage.GENERATE`, `.DRAFT`, `.EDIT`, `.LAYOUT`, `.INDEX`, `.AUDIT`,
+  and `priority` (optional, default 500) a number from 0 to 999 or one of
+  `lsdocs.Priority.FIRST`, `.EARLY`, `.NORMAL`, `.LATE`, `.LAST`.
   `reads` and `writes` are required (`{}` for nothing) and list
   `lsdocs.Node.SECTION` (one member per core node kind),
   `lsdocs.custom(kind)`, `lsdocs.directive(name)`, `lsdocs.role(name)`
