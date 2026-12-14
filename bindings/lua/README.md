@@ -109,7 +109,8 @@ Lua 5.4), for running Lua plugins without a Lua installed:
 `nur test lua` runs the specs (`spec/*_spec.lua`) in an embedded Lua
 5.4, and in LuaJIT (on Windows, from an MSVC developer prompt), then the
 toc port test (`examples/transform_toc.lua` must build the same site as
-the Rust `transform-toc`; it needs an `lsdocs` binary, LSDOCS_BIN). The
+the Rust `transform-toc`; it needs an `lsdocs` binary, LSDOCS_BIN, and
+skips without; `nur test ports` sets it). The
 module for an external Lua builds with `cargo build -p lsdocs-plugin-lua
 --release --no-default-features --features lua54,module` (or
 `luajit,module`); the library (`liblsdocs_plugin_lua.so`) is installed

@@ -2,7 +2,7 @@
 
 // The JS port of transform-toc produces the same site as the Rust one, over
 // stdio, a pipe, and `runtime = "node"`. Needs the `lsdocs` binary: set
-// LSDOCS_BIN (`nur test node` does).
+// LSDOCS_BIN (`nur test ports` does).
 
 const test = require('node:test')
 const assert = require('node:assert/strict')
@@ -31,9 +31,23 @@ function config(tocPlugin) {
     'name = "markdown"',
     'builtin = "parser-myst"',
     '',
+    '# The sample pages are Markdown and reStructuredText, with Sphinx\'s',
+    '# directives and roles and cross-references.',
+    '[[plugins]]',
+    'name = "rst"',
+    'builtin = "parser-rst"',
+    '',
+    '[[plugins]]',
+    'name = "sphinx"',
+    'builtin = "sphinx-addons"',
+    '',
     '[[plugins]]',
     'name = "toc"',
     tocPlugin,
+    '',
+    '[[plugins]]',
+    'name = "links"',
+    'builtin = "transform-links"',
     '',
     '[[plugins]]',
     'name = "html"',
@@ -60,6 +74,10 @@ function build(tmp, label, tocPlugin, env = {}) {
   const settings = path.join(site, '.config', 'lsdocs', 'toc')
   fs.mkdirSync(settings, { recursive: true })
   fs.writeFileSync(path.join(settings, 'settings.toml'), 'depth = 2\ninline = true\n')
+  // The sample pages number figures (`numref`).
+  const sphinx = path.join(site, '.config', 'lsdocs', 'sphinx')
+  fs.mkdirSync(sphinx, { recursive: true })
+  fs.writeFileSync(path.join(sphinx, 'settings.toml'), 'numfig = true\n')
   const proc = spawnSync(LSDOCS, ['build', '--config', path.join(site, 'lsdocs.toml')], {
     env: { ...process.env, ...env },
     encoding: 'utf8',

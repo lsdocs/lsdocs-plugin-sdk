@@ -14,6 +14,11 @@ export def protocol-fixtures []: nothing -> string {
     $pkg.manifest_path | path dirname | path dirname | path dirname | path join fixtures
 }
 
+# LSDOCS_BIN, or "" (the toc port tests then skip).
+export def given-lsdocs []: nothing -> string {
+    $env | get -o LSDOCS_BIN | default ""
+}
+
 # The `lsdocs` binary for the end-to-end (toc port) tests: LSDOCS_BIN if
 # set; otherwise lsdocs installed from git into target/lsdocs-bin, with this
 # checkout's crates patched in so it runs the SDK under test. `--force`:

@@ -67,7 +67,11 @@ shows them. `nur ci` runs what CI runs: run it before committing. Tools:
 | `tests/site` | The site the toc ports render (the bindings' `examples/`). |
 
 Tasks: `nur test python`, `nur test node` and `nur test lua` build each
-package and run its tests; `nur gen node` regenerates `bindings/node/native.{js,d.ts}`
+package and run its tests (the toc port tests only with LSDOCS_BIN set);
+`nur test ports` runs all three with an `lsdocs` binary (LSDOCS_BIN, or
+lsdocs from git with this checkout's SDK patched in). CI here skips the
+ports: lsdocs' CI runs them with the SDK revision it pins, since an
+`lsdocs` for a breaking SDK change only exists once lsdocs depends on it; `nur gen node` regenerates `bindings/node/native.{js,d.ts}`
 after changing its `#[napi]` API (generated: never hand-edit them).
 `unsafe_code` is denied except the stdout-protection syscalls in
 `crates/rpc/src/transport.rs`.
