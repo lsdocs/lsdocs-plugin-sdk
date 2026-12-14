@@ -124,7 +124,7 @@ end
 plugin:hook({
   id = "toc",
   scope = lsdocs.Scope.DOCUMENT,
-  stage = lsdocs.Stage.DECORATE,
+  stage = lsdocs.Stage.LAYOUT,
   reads = { lsdocs.Node.SECTION, lsdocs.Node.HEADING },
   writes = {
     lsdocs.metadata("toc"),

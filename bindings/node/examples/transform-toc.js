@@ -114,7 +114,7 @@ plugin.hook(
   {
     id: 'toc',
     scope: Scope.DOCUMENT,
-    stage: Stage.DECORATE,
+    stage: Stage.LAYOUT,
     reads: [Kind.SECTION, Kind.HEADING],
     writes: [metadata('toc'), custom('toc'), Kind.LIST, Kind.LIST_ITEM, Kind.PARAGRAPH, Kind.LINK, Kind.TEXT],
   },

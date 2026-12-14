@@ -8,7 +8,7 @@
  *     const plugin = definePlugin({ name: 'shout', version: '0.1.0' })
  *
  *     plugin.hook(
- *       { id: 'shout', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [Node.TEXT], writes: [Node.TEXT] },
+ *       { id: 'shout', scope: Scope.DOCUMENT, stage: Stage.LAYOUT, reads: [Node.TEXT], writes: [Node.TEXT] },
  *       (params, ctx) => {
  *         for (const node of params.document.children) {
  *           if (node.type === 'text') node.value = node.value.toUpperCase()
@@ -157,10 +157,11 @@ const Scope = Object.freeze({ DOCUMENT: 'document', PROJECT: 'project' })
 
 /** The phase of the build a hook runs in; stages run in this order. */
 const Stage = Object.freeze({
-  STRUCTURE: 'structure',
-  RESOLVE: 'resolve',
-  DECORATE: 'decorate',
-  ASSEMBLE: 'assemble',
+  DRAFT: 'draft',
+  EDIT: 'edit',
+  LAYOUT: 'layout',
+  INDEX: 'index',
+  AUDIT: 'audit',
 })
 
 /** One member per core node kind (`Node.SECTION`, `Node.LIST_ITEM`, ...), from the Rust SDK's list. */

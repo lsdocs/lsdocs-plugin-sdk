@@ -101,7 +101,7 @@ from lsdocs_plugin import Node, Plugin, Scope, Stage
 
 plugin = Plugin("shout-async", "0.1.0")
 
-@plugin.hook("shout", scope=Scope.DOCUMENT, stage=Stage.DECORATE, reads=[Node.TEXT], writes=[Node.TEXT])
+@plugin.hook("shout", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, reads=[Node.TEXT], writes=[Node.TEXT])
 async def shout(params, ctx):
     await asyncio.sleep(0)
     def walk(nodes):

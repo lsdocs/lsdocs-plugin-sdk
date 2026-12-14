@@ -25,7 +25,7 @@ adapt idioms.
 - Python and Node.js types (`TypedDict`s in `_native.pyi`, `index.d.ts`)
   are written by hand, not generated from the protocol's schemas.
 - Free-threaded Python builds have never been tried.
-- `testing::run` (and the bindings' `run`) skips `assemble` hooks (there
+- `testing::run` (and the bindings' `run`) skips `index` and `audit` hooks (there
   are no rendered pages), ignores `before` / `after`, and does not check
   entries against shapes or make stash paths absolute, as the host does.
 - Lua: handlers are plain functions, one at a time (no async handlers);

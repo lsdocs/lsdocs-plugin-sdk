@@ -7,7 +7,7 @@
 //! plugin:hook({
 //!   id = "shout",
 //!   scope = lsdocs.Scope.DOCUMENT,
-//!   stage = lsdocs.Stage.DECORATE,
+//!   stage = lsdocs.Stage.LAYOUT,
 //!   reads = { lsdocs.Node.TEXT },
 //!   writes = { lsdocs.Node.TEXT },
 //! }, function(params, ctx)
@@ -754,7 +754,7 @@ fn hooks_api(lua: &Lua, m: &Table, object_mt: &Table) -> Result<()> {
     scope.set("PROJECT", "project")?;
     m.set("Scope", scope)?;
     let stage = lua.create_table()?;
-    for name in ["structure", "resolve", "decorate", "assemble"] {
+    for name in ["draft", "edit", "layout", "index", "audit"] {
         stage.set(name.to_uppercase(), name)?;
     }
     m.set("Stage", stage)?;

@@ -11,7 +11,7 @@ plugin.hook(
   {
     id: 'a',
     scope: Scope.DOCUMENT,
-    stage: Stage.DECORATE,
+    stage: Stage.LAYOUT,
     reads: [],
     writes: [metadata('toc'), new Collection<number>('n', 'integer')],
   },
@@ -20,47 +20,47 @@ plugin.hook(
 
 // ...and cannot return a document.
 plugin.hook(
-  { id: 'b', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [], writes: [metadata('toc')] },
+  { id: 'b', scope: Scope.DOCUMENT, stage: Stage.LAYOUT, reads: [], writes: [metadata('toc')] },
   // @ts-expect-error an inspect hook cannot return a document
   () => ({ document: doc }),
 )
 plugin.hook(
-  { id: 'b2', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [], writes: [metadata('toc')] },
+  { id: 'b2', scope: Scope.DOCUMENT, stage: Stage.LAYOUT, reads: [], writes: [metadata('toc')] },
   // @ts-expect-error nor a bare document
   (params) => params.document,
 )
 
 // A hook that writes a node kind, a custom kind, a directive or every node returns a document.
 plugin.hook(
-  { id: 'c', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [Node.TEXT], writes: [Node.TEXT] },
+  { id: 'c', scope: Scope.DOCUMENT, stage: Stage.LAYOUT, reads: [Node.TEXT], writes: [Node.TEXT] },
   (params) => params.document,
 )
-plugin.hook({ id: 'd', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [], writes: [custom('x')] }, async (p) => ({
+plugin.hook({ id: 'd', scope: Scope.DOCUMENT, stage: Stage.LAYOUT, reads: [], writes: [custom('x')] }, async (p) => ({
   document: p.document,
 }))
 plugin.hook(
-  { id: 'e', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [], writes: [ALL_NODES] },
+  { id: 'e', scope: Scope.DOCUMENT, stage: Stage.LAYOUT, reads: [], writes: [ALL_NODES] },
   (p) => p.document,
 )
 plugin.hook(
-  { id: 'e2', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [], writes: [directive('note')] },
+  { id: 'e2', scope: Scope.DOCUMENT, stage: Stage.LAYOUT, reads: [], writes: [directive('note')] },
   (p) => p.document,
 )
 
 // Reads and writes are required.
 // @ts-expect-error writes is missing
-plugin.hook({ id: 'f', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [] }, (p) => p.document)
+plugin.hook({ id: 'f', scope: Scope.DOCUMENT, stage: Stage.LAYOUT, reads: [] }, (p) => p.document)
 
 // A rewrite hook must return a document, not metadata.
 plugin.hook(
-  { id: 'g', scope: Scope.DOCUMENT, stage: Stage.DECORATE, reads: [], writes: [Node.TEXT] },
+  { id: 'g', scope: Scope.DOCUMENT, stage: Stage.LAYOUT, reads: [], writes: [Node.TEXT] },
   // @ts-expect-error a rewrite hook returns a document
   () => 5,
 )
 
 // Entries are typed by their handle.
 const count = new Collection<number>('count', 'integer')
-plugin.hook({ id: 'h', scope: Scope.PROJECT, stage: Stage.ASSEMBLE, reads: [count, PAGES], writes: [] }, (_p, ctx) => {
+plugin.hook({ id: 'h', scope: Scope.PROJECT, stage: Stage.INDEX, reads: [count, PAGES], writes: [] }, (_p, ctx) => {
   const n: number = ctx.entries(count)[0].value
   // @ts-expect-error the handle says number
   const s: string = ctx.entries(count)[0].value

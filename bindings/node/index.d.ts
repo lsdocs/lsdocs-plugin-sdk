@@ -280,16 +280,18 @@ export type Scope = 'document' | 'project'
 export declare const Scope: { readonly DOCUMENT: 'document'; readonly PROJECT: 'project' }
 
 /** The phase of the build a hook runs in; stages run in this order. */
-export type Stage = 'structure' | 'resolve' | 'decorate' | 'assemble'
+export type Stage = 'draft' | 'edit' | 'layout' | 'index' | 'audit'
 export declare const Stage: {
-  /** Shapes the document tree. */
-  readonly STRUCTURE: 'structure'
-  /** Resolves references and collects project data. */
-  readonly RESOLVE: 'resolve'
-  /** Adds to the resolved documents. */
-  readonly DECORATE: 'decorate'
-  /** Puts together what rendering needs. */
-  readonly ASSEMBLE: 'assemble'
+  /** Bring in content: add documents, expand placeholders. */
+  readonly DRAFT: 'draft'
+  /** Check references and turn them into links. */
+  readonly EDIT: 'edit'
+  /** Presentation on the final tree: toc, nav, highlighting. */
+  readonly LAYOUT: 'layout'
+  /** After render: project files that point into every page. */
+  readonly INDEX: 'index'
+  /** After index: checks on what goes out. */
+  readonly AUDIT: 'audit'
 }
 
 /** A node kind in a hook's `reads` or `writes`. */

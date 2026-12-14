@@ -736,14 +736,12 @@ mod tests {
         )
     }
 
-    /// A project hook in `assemble` writing files from the `pages`
+    /// A project hook in `index` writing files from the `pages`
     /// collection: one with bytes, one in the stash.
     fn files_hook() -> (HookDecl, Handler) {
         (
-            hook_decl(
-                json!({"id": "files", "scope": "project", "stage": "assemble",
-                "reads": [pages()], "writes": [files()]}),
-            )
+            hook_decl(json!({"id": "files", "scope": "project", "stage": "index",
+                "reads": [pages()], "writes": [files()]}))
             .unwrap(),
             handler(|_, ctx| {
                 let pages = entries(&ctx, "pages")?;
@@ -861,23 +859,32 @@ mod tests {
     }
 
     #[test]
-    fn declarations_must_give_reads_and_writes() {
+    fn old_stage_names_are_refused() {
         let err = hook_decl(
-            json!({"id": "toc", "scope": "document", "stage": "decorate",
-            "writes": []}),
+            json!({"id": "toc", "scope": "document", "stage": "structure",
+            "reads": [], "writes": []}),
         )
+        .unwrap_err();
+        assert!(err.contains("structure"), "{err}");
+        assert!(
+            hook_decl(json!({"id": "toc", "scope": "document", "stage": "draft",
+                "reads": [], "writes": []}))
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn declarations_must_give_reads_and_writes() {
+        let err = hook_decl(json!({"id": "toc", "scope": "document", "stage": "layout",
+            "writes": []}))
         .unwrap_err();
         assert!(err.contains("hook `toc` must declare `reads`"), "{err}");
-        let err = hook_decl(
-            json!({"id": "toc", "scope": "document", "stage": "decorate",
-            "reads": [], "writes": {"node": "text"}}),
-        )
+        let err = hook_decl(json!({"id": "toc", "scope": "document", "stage": "layout",
+            "reads": [], "writes": {"node": "text"}}))
         .unwrap_err();
         assert!(err.contains("`writes` is a map, not a list"), "{err}");
-        let err = hook_decl(
-            json!({"id": "toc", "scope": "document", "stage": "decorate",
-            "reads": [{"node": "*"}], "writes": [{"metadata": "Bad Key"}]}),
-        )
+        let err = hook_decl(json!({"id": "toc", "scope": "document", "stage": "layout",
+            "reads": [{"node": "*"}], "writes": [{"metadata": "Bad Key"}]}))
         .unwrap_err();
         assert!(err.contains("hook `toc`"), "{err}");
         assert!(data_item(json!({"collection": {"name": "bad name", "shape": "any"}})).is_err());
@@ -975,10 +982,8 @@ mod tests {
         DynamicPlugin {
             hooks: vec![
                 (
-                    decl(
-                        json!({"id": "toc", "scope": "document", "stage": "decorate",
-                        "reads": [{"node": "heading"}], "writes": [{"metadata": "toc"}, toc()]}),
-                    ),
+                    decl(json!({"id": "toc", "scope": "document", "stage": "layout",
+                        "reads": [{"node": "heading"}], "writes": [{"metadata": "toc"}, toc()]})),
                     handler(|params, _| {
                         assert_eq!(params["hook"], "toc");
                         Ok(json!({"metadata": {"toc": [1]}, "entries": {"toc": [1]},
@@ -986,22 +991,18 @@ mod tests {
                     }),
                 ),
                 (
-                    decl(
-                        json!({"id": "bad", "scope": "document", "stage": "decorate",
-                        "reads": [], "writes": [{"metadata": "x"}]}),
-                    ),
+                    decl(json!({"id": "bad", "scope": "document", "stage": "layout",
+                        "reads": [], "writes": [{"metadata": "x"}]})),
                     handler(|params, _| Ok(params["document"].clone())),
                 ),
                 (
-                    decl(
-                        json!({"id": "shout", "scope": "document", "stage": "structure",
-                        "reads": [{"node": "text"}], "writes": [{"node": "text"}]}),
-                    ),
+                    decl(json!({"id": "shout", "scope": "document", "stage": "draft",
+                        "reads": [{"node": "text"}], "writes": [{"node": "text"}]})),
                     // The bare document.
                     handler(|_, _| Ok(json!({"children": [{"type": "text", "value": "HI"}]}))),
                 ),
                 (
-                    decl(json!({"id": "all", "scope": "project", "stage": "resolve",
+                    decl(json!({"id": "all", "scope": "project", "stage": "edit",
                         "reads": [toc()], "writes": [collection("all", json!("any"))]})),
                     handler(|params, ctx| {
                         assert_eq!(params, json!({"hook": "all"}));
@@ -1078,7 +1079,7 @@ mod tests {
         let plugin = DynamicPlugin {
             hooks: vec![
                 (
-                    decl(json!({"id": "count", "scope": "document", "stage": "resolve",
+                    decl(json!({"id": "count", "scope": "document", "stage": "edit",
                         "reads": [], "writes": [collection("counts", shape.clone())]})),
                     handler(|params, _| {
                         let n = params["document"]["children"].as_array().map_or(0, Vec::len);
@@ -1086,7 +1087,7 @@ mod tests {
                     }),
                 ),
                 (
-                    decl(json!({"id": "sum", "scope": "project", "stage": "resolve",
+                    decl(json!({"id": "sum", "scope": "project", "stage": "edit",
                         "reads": [collection("counts", shape)], "writes": []})),
                     handler(|_, ctx| {
                         let counts = entries(&ctx, "counts")?;

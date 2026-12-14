@@ -7,7 +7,7 @@ from lsdocs_plugin import Node, Plugin, Scope, Stage
 
 plugin = Plugin("shout", "0.1.0")
 
-@plugin.hook("shout", scope=Scope.DOCUMENT, stage=Stage.DECORATE,
+@plugin.hook("shout", scope=Scope.DOCUMENT, stage=Stage.LAYOUT,
              reads=[Node.TEXT], writes=[Node.TEXT])
 def shout(params, ctx):
     doc = params["document"]
