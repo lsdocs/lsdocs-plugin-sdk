@@ -95,8 +95,15 @@ fn build(lsdocs: &str, tmp: &Path, label: &str, toc_plugin: &str) -> BTreeMap<St
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{label}: {stderr}");
+    // tests/site has directives no plugin here handles (lsdocs warns, the
+    // same for every toc plugin); any other warning or error fails.
+    let rest: Vec<&str> = stderr
+        .lines()
+        .filter(|line| !line.starts_with("warning[unhandled-directive]"))
+        .collect();
+    let rest = rest.join("\n");
     assert!(
-        !stderr.contains("warning") && !stderr.contains("error"),
+        !rest.contains("warning") && !rest.contains("error"),
         "{label}: {stderr}"
     );
     let mut out = BTreeMap::new();
