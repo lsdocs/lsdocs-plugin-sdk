@@ -1079,8 +1079,9 @@ pub mod testing {
     /// This is simpler than the host's build graph, so a test passing here
     /// does not prove the declarations right:
     ///
-    /// - within a stage, `before` / `after` and data flow are not
-    ///   consulted (declare hooks in the order they must run);
+    /// - hooks run in (stage, priority) order, a plugin's hooks of equal
+    ///   priority in their declared order; there are no other plugins, so
+    ///   collection reads are not checked against writers;
     /// - generated documents go through every later document hook, not
     ///   only the hooks their generator precedes;
     /// - entries are not checked against shapes or reduced to readers'
