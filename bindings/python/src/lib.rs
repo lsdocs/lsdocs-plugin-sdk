@@ -259,7 +259,7 @@ impl PyContext {
     /// The site the project renders to: `title`, `base_url`.
     #[getter]
     fn site<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let site = serde_json::to_value(self.ctx.site())
+        let site = serde_json::to_value(&*self.ctx.site())
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         to_py(py, &site)
     }

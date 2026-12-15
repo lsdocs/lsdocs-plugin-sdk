@@ -469,7 +469,7 @@ impl UserData for LuaContext {
         });
         // The site the project renders to: `title`, `base_url`.
         fields.add_field_method_get("site", |lua, this| {
-            let site = serde_json::to_value(this.ctx.site()).map_err(Error::external)?;
+            let site = serde_json::to_value(&*this.ctx.site()).map_err(Error::external)?;
             to_lua(lua, &site)
         });
         // Each of the plugin's `config_files` (as resolved) mapped to its

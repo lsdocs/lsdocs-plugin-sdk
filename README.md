@@ -35,6 +35,9 @@ adapt idioms.
 ## TODO
 
 - [ ] Node.js and Lua: send context events as they happen.
+- [ ] Python, Node.js and Lua: declare an output prefix
+      (`Plugin::output_prefix` in Rust). Their `site` already follows
+      `initialized`.
 - [ ] Lua: async handlers (coroutines), so handlers can overlap.
 - [ ] `TypedDict`s (Python) and `.d.ts` types (Node.js) generated from
       lsdocs-protocol's `schema/`, and type-checked against its fixtures.

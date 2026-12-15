@@ -49,7 +49,7 @@ use std::future::Future;
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 // The derive names `::lsdocs_plugin_sdk`, also from inside this crate.
 extern crate self as lsdocs_plugin_sdk;
@@ -250,6 +250,7 @@ pub struct Plugin {
     defines: Option<DefinesFn>,
     hooks: Vec<Registered>,
     settings: Option<SettingsFn>,
+    output_prefix: Option<PrefixFn>,
 }
 
 /// Computes a plugin's cache key from its session's setup.
@@ -257,6 +258,9 @@ type CacheKey = Box<dyn Fn(&Setup) -> Option<String> + Send + Sync>;
 
 /// Computes what a plugin defines from its session's setup.
 type DefinesFn = Box<dyn Fn(&Setup) -> Defines + Send + Sync>;
+
+/// Computes a plugin's output prefix from its session's setup.
+type PrefixFn = Box<dyn Fn(&Setup) -> Result<Option<String>, String> + Send + Sync>;
 
 /// Reads a plugin's settings from `.config/`.
 type SettingsFn = Box<dyn Fn(&ConfigInfo) -> Result<config::Loaded, String> + Send + Sync>;
@@ -271,6 +275,9 @@ pub struct Setup {
     pub settings: Value,
     /// The files they came from, for the host's cache keys.
     pub config_files: Vec<String>,
+    /// The folder the plugin writes the whole build under (see
+    /// [`Plugin::output_prefix`]), if any.
+    pub output_prefix: Option<String>,
 }
 
 impl Setup {
@@ -281,6 +288,7 @@ impl Setup {
             params,
             settings,
             config_files: Vec::new(),
+            output_prefix: None,
         }
     }
 }
@@ -308,6 +316,7 @@ impl Plugin {
             defines: None,
             hooks: Vec::new(),
             settings: None,
+            output_prefix: None,
         }
     }
 
@@ -383,6 +392,20 @@ impl Plugin {
         self
     }
 
+    /// Writes the whole build under a folder of the output, computed from
+    /// the session's setup (a version, say): declared as the
+    /// `output_prefix` capability. The host joins every plugin's prefix
+    /// in config order and tells each plugin the result in `initialized`
+    /// ([`Context::site`], [`Context::output_prefix`]). An error, or a
+    /// prefix that is not a safe output path, fails `initialize`.
+    pub fn output_prefix(
+        mut self,
+        prefix: impl Fn(&Setup) -> Result<Option<String>, String> + Send + Sync + 'static,
+    ) -> Self {
+        self.output_prefix = Some(Box::new(prefix));
+        self
+    }
+
     /// Reads the plugin's settings at `initialize`, from the project's
     /// `.config/` directory (see [`config`]). The settings are
     /// [`Context::settings`] and [`Setup::settings`]; an error fails
@@ -415,11 +438,24 @@ impl Plugin {
             Some(loader) => loader(&params.config)?,
             None => config::Loaded::default(),
         };
-        Ok(Setup {
+        let mut setup = Setup {
             params: params.clone(),
             settings: loaded.settings,
             config_files: loaded.files,
-        })
+            output_prefix: None,
+        };
+        if let Some(prefix) = &self.output_prefix {
+            let prefix = prefix(&setup)?;
+            if let Some(p) = &prefix
+                && !lsdocs_protocol::shape::is_safe_output_path(p)
+            {
+                return Err(format!(
+                    "the output prefix `{p}` is not a safe relative output path"
+                ));
+            }
+            setup.output_prefix = prefix;
+        }
+        Ok(setup)
     }
 
     /// The plugin's name and version.
@@ -438,6 +474,7 @@ impl Plugin {
             cache: self.cache_key.as_ref().and_then(|key| key(setup)),
             hooks: self.hook_decls(&setup.params.config),
             defines: self.defines_for(setup),
+            output_prefix: setup.output_prefix.clone(),
             ..self.capabilities()
         }
     }
@@ -461,6 +498,7 @@ impl Plugin {
             cache: None,
             hooks: self.hook_decls(&ConfigInfo::default()),
             defines: Defines::default(),
+            output_prefix: None,
         }
     }
 
@@ -535,10 +573,18 @@ impl Plugin {
     }
 
     /// Takes in the `initialized` notification: which of the plugin's
-    /// collections no configured plugin reads (see [`Context::is_unread`]).
+    /// collections no configured plugin reads (see [`Context::is_unread`]),
+    /// and the site and output prefix as the build writes them (see
+    /// [`Context::site`]).
     pub fn initialized(&self, params: InitializedParams, ctx: &Context) {
         let mut unread = ctx.unread.lock().unwrap_or_else(PoisonError::into_inner);
         *unread = params.unread;
+        drop(unread);
+        let mut session = ctx.session.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some(site) = params.site {
+            session.site = Arc::new(site);
+        }
+        session.output_prefix = params.output_prefix;
     }
 
     /// The answer to `initialize`.
@@ -601,13 +647,22 @@ pub trait EventSink: Send + Sync + 'static {
     }
 }
 
+/// The parts of a session `initialized` may change.
+#[derive(Debug)]
+struct Session {
+    site: Arc<SiteInfo>,
+    output_prefix: Option<String>,
+}
+
 /// What a plugin operation can see and do besides its params: the project
 /// and site, the plugin's options, and reporting to the host.
 #[derive(Clone)]
 pub struct Context {
     events: Arc<dyn EventSink>,
     project: Arc<ProjectInfo>,
-    site: Arc<SiteInfo>,
+    /// The site and output prefix: from `initialize`, then from
+    /// `initialized`.
+    session: Arc<RwLock<Session>>,
     config: Arc<ConfigInfo>,
     settings: Arc<Value>,
     collections: Arc<Collections>,
@@ -623,7 +678,7 @@ impl fmt::Debug for Context {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Context")
             .field("project", &self.project)
-            .field("site", &self.site)
+            .field("site", &self.site())
             .field("settings", &self.settings)
             .finish_non_exhaustive()
     }
@@ -635,7 +690,10 @@ impl Context {
         Self {
             events,
             project: Arc::new(setup.params.project.clone()),
-            site: Arc::new(setup.params.site.clone()),
+            session: Arc::new(RwLock::new(Session {
+                site: Arc::new(setup.params.site.clone()),
+                output_prefix: None,
+            })),
             config: Arc::new(setup.params.config.clone()),
             settings: Arc::new(setup.settings.clone()),
             collections: Arc::default(),
@@ -716,9 +774,27 @@ impl Context {
         &self.project
     }
 
-    /// The site the project renders to: its title and base URL.
-    pub fn site(&self) -> &SiteInfo {
-        &self.site
+    /// The site the project renders to: its title and base URL. Once
+    /// `initialized` came with a site (a plugin declared an output
+    /// prefix), that one: its base URL ends in the whole prefix.
+    pub fn site(&self) -> Arc<SiteInfo> {
+        Arc::clone(
+            &self
+                .session
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .site,
+        )
+    }
+
+    /// The whole output prefix (every plugin's, joined in config order),
+    /// once `initialized` came with one.
+    pub fn output_prefix(&self) -> Option<String> {
+        self.session
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .output_prefix
+            .clone()
     }
 
     /// Where the plugin's settings are: the project's `.config/` directory
@@ -2127,10 +2203,10 @@ mod tests {
                     out.document(Document::new("gen.md"));
                     out.add(
                         &crate::FILES,
-                        lsdocs_protocol::FileEntry {
-                            path: "x.txt".into(),
-                            content: lsdocs_protocol::FileContent::Bytes(b"x".to_vec()),
-                        },
+                        lsdocs_protocol::FileEntry::new(
+                            "x.txt",
+                            lsdocs_protocol::FileContent::Bytes(b"x".to_vec()),
+                        ),
                     )?;
                     Ok(())
                 }
@@ -2323,11 +2399,80 @@ mod tests {
             plugin.initialized(
                 InitializedParams {
                     unread: vec!["nav-tree".into()],
+                    ..InitializedParams::default()
                 },
                 &ctx,
             );
             assert!(ctx.is_unread(&NAV_TREE));
             assert!(!ctx.is_unread(&NAV_ENTRIES));
+        }
+
+        fn versioned(version: Option<&str>) -> InitializeParams {
+            InitializeParams {
+                project: lsdocs_protocol::ProjectInfo {
+                    version: version.map(Into::into),
+                    ..lsdocs_protocol::ProjectInfo::default()
+                },
+                ..InitializeParams::default()
+            }
+        }
+
+        fn prefixed() -> Plugin {
+            Plugin::new("versions", "1.0.0").output_prefix(|s| Ok(s.params.project.version.clone()))
+        }
+
+        #[test]
+        fn output_prefix_reaches_capabilities() {
+            let plugin = prefixed();
+            let setup = plugin.setup(&versioned(Some("2.1"))).unwrap();
+            assert_eq!(setup.output_prefix.as_deref(), Some("2.1"));
+            assert_eq!(
+                plugin.capabilities_for(&setup).output_prefix.as_deref(),
+                Some("2.1")
+            );
+            let none = toc("toc");
+            let setup = none.setup(&versioned(Some("2.1"))).unwrap();
+            assert_eq!(none.capabilities_for(&setup).output_prefix, None);
+        }
+
+        #[test]
+        fn bad_output_prefix_fails_setup() {
+            let err = prefixed().setup(&versioned(Some(".."))).unwrap_err();
+            assert!(err.contains(".."), "{err}");
+            let failing = Plugin::new("versions", "1.0.0")
+                .output_prefix(|_| Err("no `[project] version`".into()));
+            let err = failing.setup(&versioned(None)).unwrap_err();
+            assert!(err.contains("[project] version"), "{err}");
+        }
+
+        #[test]
+        fn initialized_site_replaces_initialize_site() {
+            let plugin = nav();
+            let params = InitializeParams {
+                site: SiteInfo {
+                    title: Some("T".into()),
+                    base_url: Some("https://x.org/".into()),
+                },
+                ..InitializeParams::default()
+            };
+            let ctx = testing::context(&testing::setup(&plugin, params));
+            assert_eq!(ctx.site().base_url.as_deref(), Some("https://x.org/"));
+            assert_eq!(ctx.output_prefix(), None);
+            let copy = ctx.clone();
+            plugin.initialized(
+                InitializedParams {
+                    unread: vec![],
+                    site: Some(SiteInfo {
+                        title: Some("T".into()),
+                        base_url: Some("https://x.org/2.1/".into()),
+                    }),
+                    output_prefix: Some("2.1".into()),
+                },
+                &ctx,
+            );
+            // Clones share the session: a hook's context sees it too.
+            assert_eq!(copy.site().base_url.as_deref(), Some("https://x.org/2.1/"));
+            assert_eq!(copy.output_prefix().as_deref(), Some("2.1"));
         }
 
         #[tokio::test]
