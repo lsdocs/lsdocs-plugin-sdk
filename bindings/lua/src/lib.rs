@@ -46,7 +46,7 @@ use lsdocs_plugin_sdk::protocol::{
     HookDocumentParams, HookProjectParams, InitializeParams, LogLevel, LogParams, PROTOCOL_VERSION,
     ParseParams, ProgressParams, ProjectInfo, RenderParams, SiteInfo,
 };
-use lsdocs_plugin_sdk::{BoxFuture, Context, Event, EventSink, Kind, Plugin, Setup};
+use lsdocs_plugin_sdk::{BoxFuture, Context, Event, EventSink, Kind, Plugin, Priority, Setup};
 use lsdocs_plugin_sdk_bindings::{DynamicPlugin, Handler, Value as Json};
 use mlua::{
     Error, Function, Lua, LuaSerdeExt, MultiValue, Result, Table, UserData, UserDataFields,
@@ -305,8 +305,8 @@ impl UserData for LuaPlugin {
                 Ok(())
             },
         );
-        // `plugin:hook({ id =, scope =, stage =, reads =, writes =, before =,
-        // after = }, f)`: declares a hook; `reads` and `writes` are required
+        // `plugin:hook({ id =, scope =, stage =, priority =, reads =, writes =
+        // }, f)`: declares a hook; `reads` and `writes` are required
         // (`{}` for nothing).
         methods.add_method_mut("hook", |lua, this, (decl, func): (Table, Function)| {
             for what in ["reads", "writes"] {
@@ -745,7 +745,7 @@ fn item(lua: &Lua, key: &str, value: impl mlua::IntoLua) -> Result<Table> {
     Ok(t)
 }
 
-/// The hook API of the module table: `Scope`, `Stage`, `Node` (a member per
+/// The hook API of the module table: `Scope`, `Stage`, `Priority`, `Node` (a member per
 /// core node kind), `custom`, `directive`, `role`, `metadata`, `Collection`,
 /// `ALL_NODES`, `DOCUMENTS`, `PAGES`, `FILES` and `bytes`.
 fn hooks_api(lua: &Lua, m: &Table, object_mt: &Table) -> Result<()> {
@@ -754,10 +754,21 @@ fn hooks_api(lua: &Lua, m: &Table, object_mt: &Table) -> Result<()> {
     scope.set("PROJECT", "project")?;
     m.set("Scope", scope)?;
     let stage = lua.create_table()?;
-    for name in ["draft", "edit", "layout", "index", "audit"] {
+    for name in ["generate", "draft", "edit", "layout", "index", "audit"] {
         stage.set(name.to_uppercase(), name)?;
     }
     m.set("Stage", stage)?;
+    let priority = lua.create_table()?;
+    for (name, value) in [
+        ("FIRST", Priority::FIRST),
+        ("EARLY", Priority::EARLY),
+        ("NORMAL", Priority::NORMAL),
+        ("LATE", Priority::LATE),
+        ("LAST", Priority::LAST),
+    ] {
+        priority.set(name, value)?;
+    }
+    m.set("Priority", priority)?;
     // From the Rust SDK's list, so the two cannot drift apart.
     let node = lua.create_table()?;
     for kind in Kind::ALL {

@@ -260,10 +260,10 @@ export interface HookDeclaration {
   id: string
   scope: Scope
   stage: Stage
+  /** Its order within its stage, lower first; absent means 500. */
+  priority?: number
   reads: DataItem[]
   writes: DataItem[]
-  before?: string[]
-  after?: string[]
 }
 
 export interface Capabilities {
@@ -280,9 +280,11 @@ export type Scope = 'document' | 'project'
 export declare const Scope: { readonly DOCUMENT: 'document'; readonly PROJECT: 'project' }
 
 /** The phase of the build a hook runs in; stages run in this order. */
-export type Stage = 'draft' | 'edit' | 'layout' | 'index' | 'audit'
+export type Stage = 'generate' | 'draft' | 'edit' | 'layout' | 'index' | 'audit'
 export declare const Stage: {
-  /** Bring in content: add documents, expand placeholders. */
+  /** Bring pages into being; every later stage sees every page. */
+  readonly GENERATE: 'generate'
+  /** Bring in content: expand placeholders. */
   readonly DRAFT: 'draft'
   /** Check references and turn them into links. */
   readonly EDIT: 'edit'
@@ -292,6 +294,20 @@ export declare const Stage: {
   readonly INDEX: 'index'
   /** After index: checks on what goes out. */
   readonly AUDIT: 'audit'
+}
+
+/** Named hook priorities: a hook's order within its stage, lower first (any number from 0 to 999). */
+export declare const Priority: {
+  /** Before nearly everything else in the stage. */
+  readonly FIRST: 100
+  /** Rewriting content others read. */
+  readonly EARLY: 300
+  /** The default. */
+  readonly NORMAL: 500
+  /** Reading what the earlier hooks produced. */
+  readonly LATE: 700
+  /** After nearly everything else in the stage. */
+  readonly LAST: 900
 }
 
 /** A node kind in a hook's `reads` or `writes`. */
@@ -434,9 +450,8 @@ interface HookSpecBase {
   stage: Stage
   /** What it reads (`[]` for nothing). A document hook only gets documents containing a node kind it reads. */
   reads: readonly Data[]
-  /** Hooks it must run before or after, as `"<plugin>/<id>"` or `"<plugin>/*"`. */
-  before?: readonly string[]
-  after?: readonly string[]
+  /** Its order within its stage, lower first (see `Priority`); default 500. */
+  priority?: number
 }
 
 /**

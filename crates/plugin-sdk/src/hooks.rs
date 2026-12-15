@@ -479,6 +479,24 @@ pub enum Rewrite {}
 #[derive(Debug)]
 pub enum Project {}
 
+/// Named hook priorities, like logging levels: a hook's order within its
+/// stage, lower first. Any number from 0 to 999 is allowed.
+#[derive(Debug, Clone, Copy)]
+pub struct Priority;
+
+impl Priority {
+    /// Before nearly everything else in the stage.
+    pub const FIRST: u16 = 100;
+    /// Rewriting content others read.
+    pub const EARLY: u16 = 300;
+    /// The default.
+    pub const NORMAL: u16 = lsdocs_protocol::DEFAULT_PRIORITY;
+    /// Reading what the earlier hooks produced.
+    pub const LATE: u16 = 700;
+    /// After nearly everything else in the stage.
+    pub const LAST: u16 = 900;
+}
+
 /// A hook declaration. The state `S` ([`Inspect`], [`Rewrite`] or
 /// [`Project`]) says what the hook may change, and so which handler it
 /// takes in [`crate::Plugin::hook`].
@@ -569,10 +587,8 @@ impl Hook<Rewrite> {
     }
 
     /// Writes nodes of any known kind (`{"node": "*"}`): for a hook that
-    /// expands its own placeholders into content of any kind. It is
-    /// related to every hook that reads or writes a node, so it runs one
-    /// at a time with them in its stage. Metadata keys and collections it
-    /// writes are still named on their own.
+    /// expands its own placeholders into content of any kind. Metadata
+    /// keys and collections it writes are still named on their own.
     pub fn writes_all_nodes(self) -> Self {
         self.write(Data::Node("*".into()))
     }
@@ -620,10 +636,9 @@ impl<S> Hook<S> {
                 id: id.into(),
                 scope,
                 stage,
+                priority: Priority::NORMAL,
                 reads: Vec::new(),
                 writes: Vec::new(),
-                before: Vec::new(),
-                after: Vec::new(),
             },
             _state: PhantomData,
         }
@@ -694,16 +709,6 @@ impl<S> Hook<S> {
         self.write(c.data())
     }
 
-    /// Reads the documents other hooks generate. Generated documents reach
-    /// only hooks related to their generator, and this relates the hook to
-    /// every hook that writes `documents` (see `writes_documents` on a
-    /// project hook), so the documents those generate reach it. It is not a
-    /// node filter: combine it with [`reads_nodes`](Self::reads_nodes) to
-    /// still only be sent documents with those kinds.
-    pub fn reads_documents(self) -> Self {
-        self.read(Data::Documents(Empty {}))
-    }
-
     fn write_metadata(mut self, keys: &[&str]) -> Self {
         for key in keys {
             self = self.write(Data::Metadata((*key).into()));
@@ -711,15 +716,10 @@ impl<S> Hook<S> {
         self
     }
 
-    /// Runs before `hook`: `"<plugin>/<id>"` or `"<plugin>/*"`.
-    pub fn before(mut self, hook: &str) -> Self {
-        self.decl.before.push(hook.into());
-        self
-    }
-
-    /// Runs after `hook`: `"<plugin>/<id>"` or `"<plugin>/*"`.
-    pub fn after(mut self, hook: &str) -> Self {
-        self.decl.after.push(hook.into());
+    /// Its order within its stage: lower runs first (see [`Priority`]).
+    /// A hook that sets none has [`Priority::NORMAL`].
+    pub fn priority(mut self, priority: u16) -> Self {
+        self.decl.priority = priority;
         self
     }
 
@@ -769,9 +769,24 @@ pub fn check_data(data: &Data) -> Result<(), String> {
     }
 }
 
-/// Checks the names in a declaration: collection names, metadata keys,
+/// Checks a declaration: its priority (0 to 999), that it does not read
+/// `documents`, and its names: collection names, metadata keys,
 /// node kinds, directives and roles.
 pub fn check_decl(decl: &HookDecl) -> Result<(), String> {
+    if decl.priority > lsdocs_protocol::MAX_PRIORITY {
+        return Err(format!(
+            "hook `{}`: priority {} is above {}",
+            decl.id,
+            decl.priority,
+            lsdocs_protocol::MAX_PRIORITY
+        ));
+    }
+    if decl.reads.iter().any(|d| matches!(d, Data::Documents(_))) {
+        return Err(format!(
+            "hook `{}`: documents is write-only; every hook from `draft` on sees every page",
+            decl.id
+        ));
+    }
     for data in decl.reads.iter().chain(&decl.writes) {
         check_data(data).map_err(|e| format!("hook `{}`: {e}", decl.id))?;
     }
@@ -1272,6 +1287,23 @@ mod tests {
     }
 
     #[test]
+    fn priority_is_declared() {
+        let hook = Hook::document("x", Stage::Edit).priority(Priority::LATE);
+        assert_eq!(hook.decl().priority, 700);
+        assert_eq!(Hook::document("y", Stage::Generate).decl().priority, 500);
+        assert_eq!(
+            [
+                Priority::FIRST,
+                Priority::EARLY,
+                Priority::NORMAL,
+                Priority::LATE,
+                Priority::LAST
+            ],
+            [100, 300, 500, 700, 900]
+        );
+    }
+
+    #[test]
     fn declarations_always_carry_reads_and_writes() {
         let json = serde_json::to_value(Hook::project("p", Stage::Index).decl()).unwrap();
         assert_eq!(json["reads"], json!([]));
@@ -1333,19 +1365,24 @@ mod tests {
     }
 
     #[test]
-    fn reads_documents_wire_json() {
-        for hook in [
-            Hook::project("p", Stage::Index).reads_documents().decl(),
-            Hook::document("d", Stage::Draft).reads_documents().decl(),
-            Hook::document("r", Stage::Draft)
-                .writes_all_nodes()
-                .reads_documents()
+    fn documents_are_write_only() {
+        let mut decl = Hook::document("d", Stage::Draft).decl();
+        decl.reads.push(Data::Documents(Empty {}));
+        let err = check_decl(&decl).unwrap_err();
+        assert!(err.contains("documents is write-only"), "{err}");
+        check_decl(
+            &Hook::project("g", Stage::Generate)
+                .writes_documents()
                 .decl(),
-        ] {
-            check_decl(&hook).unwrap();
-            let json = serde_json::to_value(&hook).unwrap();
-            assert_eq!(json["reads"], json!([{"documents": {}}]));
-        }
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn priority_above_999_is_rejected() {
+        check_decl(&Hook::document("d", Stage::Edit).priority(999).decl()).unwrap();
+        let err = check_decl(&Hook::document("d", Stage::Edit).priority(1000).decl()).unwrap_err();
+        assert!(err.contains("priority 1000"), "{err}");
     }
 
     /// The `type` const of each variant of `Node`'s schema, minus `custom`,

@@ -18,6 +18,7 @@ from lsdocs_plugin import (
     Metadata,
     Node,
     Plugin,
+    Priority,
     Role,
     Scope,
     Stage,
@@ -483,8 +484,7 @@ def test_every_kind_of_data_and_ordering_is_declared():
         stage=Stage.INDEX,
         reads=[Custom("mermaid"), Directive("note"), Role("py:*"), PAGES, {"node": "*"}],
         writes=[DOCUMENTS],
-        before=["q/*"],
-        after=["q/x"],
+        priority=Priority.LATE,
     )
     def run(params, ctx):
         return None
@@ -506,11 +506,33 @@ def test_every_kind_of_data_and_ordering_is_declared():
             {"node": "*"},
         ],
         "writes": [{"documents": {}}],
-        "before": ["q/*"],
-        "after": ["q/x"],
+        "priority": 700,
     }
     # Empty lists: it reads and writes nothing.
     assert open_decl == {"id": "open", "scope": "document", "stage": "draft", "reads": [], "writes": []}
+
+
+def test_priority_and_the_generate_stage():
+    plugin = Plugin("p")
+
+    @plugin.hook("g", scope=Scope.PROJECT, stage=Stage.GENERATE, priority=Priority.EARLY, reads=[], writes=[DOCUMENTS])
+    def run(params, ctx):
+        return None
+
+    (decl,) = plugin.capabilities["hooks"]
+    assert (decl["stage"], decl["priority"]) == ("generate", 300)
+    assert [p.value for p in Priority] == [100, 300, 500, 700, 900]
+    assert [p.name for p in Priority] == ["FIRST", "EARLY", "NORMAL", "LATE", "LAST"]
+
+
+def test_documents_are_write_only():
+    with pytest.raises(ValueError, match="documents is write-only"):
+        Plugin("p").hook("d", scope=Scope.DOCUMENT, stage=Stage.DRAFT, reads=[DOCUMENTS], writes=[])
+
+
+def test_after_is_gone():
+    with pytest.raises(TypeError):
+        Plugin("p").hook("d", scope=Scope.DOCUMENT, stage=Stage.DRAFT, reads=[], writes=[], after=["x/y"])
 
 
 def test_node_kinds_come_from_the_sdk():

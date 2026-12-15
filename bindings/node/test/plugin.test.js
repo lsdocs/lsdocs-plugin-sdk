@@ -12,6 +12,7 @@ const {
   PROTOCOL_VERSION,
   Scope,
   Stage,
+  Priority,
   Node,
   metadata,
   Collection,
@@ -380,8 +381,7 @@ test('every kind of data and ordering is declared', () => {
       stage: Stage.INDEX,
       reads: [custom('mermaid'), directive('note'), role('py:*'), PAGES, { node: '*' }],
       writes: [DOCUMENTS],
-      before: ['q/*'],
-      after: ['q/x'],
+      priority: Priority.LATE,
     },
     () => null,
   )
@@ -393,11 +393,29 @@ test('every kind of data and ordering is declared', () => {
     stage: 'index',
     reads: [{ node: 'custom:mermaid' }, { directive: 'note' }, { role: 'py:*' }, { ...PAGES }, { node: '*' }],
     writes: [{ documents: {} }],
-    before: ['q/*'],
-    after: ['q/x'],
+    priority: 700,
   })
   // Empty lists: it reads and writes nothing.
   assert.deepEqual(open, { id: 'open', scope: 'document', stage: 'draft', reads: [], writes: [] })
+})
+
+test('priority and the generate stage', () => {
+  const plugin = definePlugin({ name: 'p' })
+  plugin.hook(
+    { id: 'g', scope: Scope.PROJECT, stage: Stage.GENERATE, priority: Priority.EARLY, reads: [], writes: [DOCUMENTS] },
+    () => null,
+  )
+  const [g] = plugin.capabilities.hooks
+  assert.deepEqual([g.stage, g.priority], ['generate', 300])
+  assert.deepEqual(Object.values(Priority), [100, 300, 500, 700, 900])
+  assert.deepEqual(Object.keys(Priority), ['FIRST', 'EARLY', 'NORMAL', 'LATE', 'LAST'])
+})
+
+test('documents are write-only, and after is gone', () => {
+  const plugin = definePlugin({ name: 'p' })
+  const spec = { id: 'd', scope: Scope.DOCUMENT, stage: Stage.DRAFT, writes: [] }
+  assert.throws(() => plugin.hook({ ...spec, reads: [DOCUMENTS] }, () => null), /documents is write-only/)
+  assert.throws(() => plugin.hook({ ...spec, reads: [], after: ['x/y'] }, () => null), /`after` was removed/)
 })
 
 test('node kinds come from the SDK', () => {

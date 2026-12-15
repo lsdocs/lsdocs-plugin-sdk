@@ -61,7 +61,7 @@ pub mod links;
 pub mod shape;
 pub use hooks::{
     Collection, DocumentOutput, EntryOf, FILES, Handler, Hook, Inspect, InspectDocument, Kind,
-    PAGES, Project, ProjectOutput, RenderResultExt, Rewrite, RewriteDocument, RunProject,
+    PAGES, Priority, Project, ProjectOutput, RenderResultExt, Rewrite, RewriteDocument, RunProject,
 };
 use hooks::{Collections, HookFn, Registered};
 /// Derives [`shape::Shaped`] for a collection entry type; see [`shape`].
@@ -1079,8 +1079,9 @@ pub mod testing {
     /// This is simpler than the host's build graph, so a test passing here
     /// does not prove the declarations right:
     ///
-    /// - within a stage, `before` / `after` and data flow are not
-    ///   consulted (declare hooks in the order they must run);
+    /// - hooks run in (stage, priority) order, a plugin's hooks of equal
+    ///   priority in their declared order; there are no other plugins, so
+    ///   collection reads are not checked against writers;
     /// - generated documents go through every later document hook, not
     ///   only the hooks their generator precedes;
     /// - entries are not checked against shapes or reduced to readers'
@@ -1153,10 +1154,10 @@ pub mod testing {
             documents: documents.into_iter().map(|d| (d, Vec::new())).collect(),
             ..TestRun::default()
         };
-        // Stage first, as the host orders related hooks; the sort is
-        // stable, so declaration order decides within a stage.
+        // Stage, then priority, as the host orders hooks; the sort is
+        // stable, so declaration order decides a tie.
         let mut decls = plugin.hook_decls(ctx.config());
-        decls.sort_by_key(|d| d.stage);
+        decls.sort_by_key(|d| (d.stage, d.priority));
         // Collections nobody writes are delivered empty, as the host does.
         let written: Vec<String> = decls
             .iter()
@@ -1504,8 +1505,7 @@ mod tests {
                 stage: Stage::Layout,
                 reads: vec![Data::Node("text".into())],
                 writes: vec![Data::Node("text".into())],
-                before: vec![],
-                after: vec![],
+                priority: 500,
             }]
         );
         assert_eq!(
@@ -1731,8 +1731,7 @@ mod tests {
                 stage: Stage::Layout,
                 reads,
                 writes,
-                before: vec![],
-                after: vec![],
+                priority: 500,
             }
         }
 
@@ -1776,8 +1775,7 @@ mod tests {
                 .reads_custom(&["mermaid"])
                 .writes_nodes([Kind::Heading, Kind::Text])
                 .writes_custom(&["mermaid"])
-                .before("other/*")
-                .after("toc/apply");
+                .priority(Priority::EARLY);
             let rewrite = rewrite.decl();
             assert_eq!(
                 rewrite.reads,
@@ -1794,8 +1792,7 @@ mod tests {
                     Data::Node("custom:mermaid".into())
                 ]
             );
-            assert_eq!(rewrite.before, ["other/*"]);
-            assert_eq!(rewrite.after, ["toc/apply"]);
+            assert_eq!(rewrite.priority, 300);
             let generator = Hook::project("g", Stage::Draft).writes_documents().decl();
             assert_eq!(generator.writes, vec![Data::Documents(Empty {})]);
         }
@@ -2032,7 +2029,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn run_hooks_follows_stage_order() {
+        async fn run_hooks_follows_stage_and_priority_order() {
             struct Append(&'static str);
             impl InspectDocument for Append {
                 async fn run(
@@ -2051,8 +2048,14 @@ mod tests {
                     out.set_metadata("trace", trace)
                 }
             }
-            // Declared out of stage order.
+            // Declared out of stage and priority order.
             let plugin = Plugin::new("order", "0")
+                .hook(
+                    Hook::document("edit-late", Stage::Edit)
+                        .priority(Priority::LATE)
+                        .writes_metadata(&["trace"]),
+                    Append("L"),
+                )
                 .hook(
                     Hook::document("late", Stage::Layout).writes_metadata(&["trace"]),
                     Append("d"),
@@ -2068,7 +2071,7 @@ mod tests {
             let out = testing::run_hooks(&plugin, vec![Document::new("a.md")])
                 .await
                 .unwrap();
-            assert_eq!(out[0].metadata["trace"], json!("srd"));
+            assert_eq!(out[0].metadata["trace"], json!("srLd"));
         }
 
         #[tokio::test]

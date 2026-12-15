@@ -88,6 +88,7 @@ __all__ = [
     "Metadata",
     "Node",
     "Plugin",
+    "Priority",
     "Role",
     "Scope",
     "Stage",
@@ -106,8 +107,10 @@ class Scope(enum.Enum):
 class Stage(enum.Enum):
     """The phase of the build a hook runs in; stages run in this order."""
 
+    GENERATE = "generate"
+    """Bring pages into being; every later stage sees every page."""
     DRAFT = "draft"
-    """Bring in content: add documents, expand placeholders."""
+    """Bring in content: expand placeholders."""
     EDIT = "edit"
     """Check references and turn them into links."""
     LAYOUT = "layout"
@@ -116,6 +119,22 @@ class Stage(enum.Enum):
     """After render: project files that point into every page."""
     AUDIT = "audit"
     """After index: checks on what goes out."""
+
+
+class Priority(enum.IntEnum):
+    """Named hook priorities: a hook's order within its stage, lower
+    first. Any int from 0 to 999 is allowed; the default is ``NORMAL``."""
+
+    FIRST = 100
+    """Before nearly everything else in the stage."""
+    EARLY = 300
+    """Rewriting content others read."""
+    NORMAL = 500
+    """The default."""
+    LATE = 700
+    """Reading what the earlier hooks produced."""
+    LAST = 900
+    """After nearly everything else in the stage."""
 
 
 # One member per core node kind (``Node.SECTION``, ``Node.LIST_ITEM``, ...),
@@ -272,8 +291,7 @@ class Plugin:
         stage: Stage,
         reads: Iterable[Any] | None = None,
         writes: Iterable[Any] | None = None,
-        before: Iterable[str] = (),
-        after: Iterable[str] = (),
+        priority: int = Priority.NORMAL,
     ) -> Callable[[F], F]:
         """Registers a hook: ``id`` is unique within the plugin. ``reads``
         and ``writes`` list the data it reads and writes (see the module
@@ -281,8 +299,8 @@ class Plugin:
         leaving one out raises ``ValueError``. A document hook that writes
         a node kind is a rewrite hook and returns a document. A document
         hook is only sent documents containing a node kind it reads.
-        ``before`` and ``after`` are hooks it must run before or after, as
-        ``"<plugin>/<id>"`` or ``"<plugin>/*"``. See the module docs for
+        ``priority`` is its order within its stage, lower first (see
+        :class:`Priority`). See the module docs for
         what the handler gets and returns."""
         # Stage(...) takes the enum or its value, and names an unknown stage.
         decl: dict[str, Any] = {"id": id, "scope": scope.value, "stage": Stage(stage).value}
@@ -290,8 +308,8 @@ class Plugin:
             decl["reads"] = _data_list(reads)
         if writes is not None:
             decl["writes"] = _data_list(writes)
-        decl["before"] = list(before)
-        decl["after"] = list(after)
+        if int(priority) != Priority.NORMAL:
+            decl["priority"] = int(priority)
         # Checked now, so a bad declaration fails where it is written.
         _native.check_hook(decl)
 

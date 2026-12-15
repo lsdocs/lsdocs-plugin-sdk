@@ -157,12 +157,19 @@ const Scope = Object.freeze({ DOCUMENT: 'document', PROJECT: 'project' })
 
 /** The phase of the build a hook runs in; stages run in this order. */
 const Stage = Object.freeze({
+  GENERATE: 'generate',
   DRAFT: 'draft',
   EDIT: 'edit',
   LAYOUT: 'layout',
   INDEX: 'index',
   AUDIT: 'audit',
 })
+
+/**
+ * Named hook priorities: a hook's order within its stage, lower first.
+ * Any number from 0 to 999 is allowed; the default is `NORMAL`.
+ */
+const Priority = Object.freeze({ FIRST: 100, EARLY: 300, NORMAL: 500, LATE: 700, LAST: 900 })
 
 /** One member per core node kind (`Node.SECTION`, `Node.LIST_ITEM`, ...), from the Rust SDK's list. */
 const Node = Object.freeze(
@@ -269,15 +276,17 @@ class Plugin {
    */
   hook(spec, handler) {
     if (spec === null || typeof spec !== 'object') throw new TypeError('hook needs { id, scope, stage }')
-    const { id, scope, stage, reads, writes, before, after } = spec
+    const { id, scope, stage, priority, reads, writes, before, after } = spec
     const decl = {
       id,
       scope,
       stage,
+      priority,
       reads: dataList(reads, 'reads'),
       writes: dataList(writes, 'writes'),
-      before: before === undefined ? undefined : [...before],
-      after: after === undefined ? undefined : [...after],
+      // Passed on so the SDK refuses them with a message: removed in 1.0-rc.5.
+      before,
+      after,
     }
     const wrapped = wrap(handler)
     checked(() => this.native.addHook(JSON.stringify(decl), wrapped))
@@ -325,6 +334,7 @@ module.exports = {
   Plugin,
   Scope,
   Stage,
+  Priority,
   Node,
   custom,
   directive,
