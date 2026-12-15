@@ -112,7 +112,7 @@ fn js_handler(tsfn: JsHandler, declared: Declared) -> Handler {
                     "stash": ctx.stash().dir(),
                     "params": params,
                     "project": ctx.project(),
-                    "site": ctx.site(),
+                    "site": &*ctx.site(),
                     "settings": ctx.settings(),
                     "config": ctx.config(),
                 })
