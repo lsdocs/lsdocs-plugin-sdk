@@ -182,6 +182,10 @@ pub enum Kind {
     Emphasis,
     /// The `strong` node.
     Strong,
+    /// The `subscript` node.
+    Subscript,
+    /// The `superscript` node.
+    Superscript,
     /// The `inline_code` node.
     InlineCode,
     /// The `link` node.
@@ -234,6 +238,8 @@ impl Kind {
         Kind::Text,
         Kind::Emphasis,
         Kind::Strong,
+        Kind::Subscript,
+        Kind::Superscript,
         Kind::InlineCode,
         Kind::Link,
         Kind::Image,
@@ -270,6 +276,8 @@ impl Kind {
             Kind::Text => "text",
             Kind::Emphasis => "emphasis",
             Kind::Strong => "strong",
+            Kind::Subscript => "subscript",
+            Kind::Superscript => "superscript",
             Kind::InlineCode => "inline_code",
             Kind::Link => "link",
             Kind::Image => "image",

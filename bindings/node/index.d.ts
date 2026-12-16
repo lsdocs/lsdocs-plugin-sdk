@@ -28,15 +28,25 @@ export type Node =
   | ({ type: 'code_block'; language?: string; info?: string; value: string } & NodeBase)
   | ({ type: 'table'; align?: Array<'none' | 'left' | 'center' | 'right'> } & Parent)
   | ({ type: 'table_row'; header?: boolean } & Parent)
-  | ({ type: 'table_cell' } & Parent)
+  | ({ type: 'table_cell'; colspan?: number; rowspan?: number; header?: boolean } & Parent)
   | ({ type: 'thematic_break' } & NodeBase)
   | ({ type: 'raw'; format: string; value: string } & NodeBase)
   | ({ type: 'text'; value: string } & NodeBase)
   | ({ type: 'emphasis' } & Parent)
   | ({ type: 'strong' } & Parent)
+  | ({ type: 'subscript' } & Parent)
+  | ({ type: 'superscript' } & Parent)
   | ({ type: 'inline_code'; value: string } & NodeBase)
   | ({ type: 'link'; url: string; title?: string; target?: LinkTarget } & Parent)
-  | ({ type: 'image'; url: string; alt?: string; title?: string } & NodeBase)
+  | ({
+      type: 'image'
+      url: string
+      alt?: string
+      title?: string
+      width?: string
+      height?: string
+      align?: 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom'
+    } & NodeBase)
   | ({ type: 'line_break' } & NodeBase)
   | ({ type: 'admonition'; kind: string; title?: string } & Parent)
   | ({ type: 'definition_list' } & Parent)
@@ -45,7 +55,12 @@ export type Node =
   | ({ type: 'footnote_reference'; label: string } & NodeBase)
   | ({ type: 'footnote_definition'; label: string } & Parent)
   | ({ type: 'math'; value: string; display?: boolean } & NodeBase)
-  | ({ type: 'figure'; id?: string } & Parent)
+  | ({
+      type: 'figure'
+      id?: string
+      width?: string
+      align?: 'none' | 'left' | 'center' | 'right'
+    } & Parent)
   | ({ type: 'caption' } & Parent)
   | ({ type: 'anchor'; id: string } & NodeBase)
   | ({ type: 'custom'; kind: string; attrs?: Record<string, unknown> } & Parent)
