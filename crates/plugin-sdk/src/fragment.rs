@@ -20,7 +20,7 @@ use lsdocs_protocol::{Fragment, FragmentContext, Origin, ParseParams, ParseResul
 ///   paragraph's children. (Anything else is left as blocks.)
 /// - With an `origin`, diagnostics about the text (whose `source` is the
 ///   request's `source`, or none) name `origin.source`, and their spans are
-///   shifted by `origin.offset`. Node spans stay relative to the text.
+///   shifted by `origin.offset` (their fixes' edits too). Node spans stay relative to the text.
 pub fn finish(params: &ParseParams, mut result: ParseResult) -> ParseResult {
     if let Some(Fragment {
         context: FragmentContext::Inline,
@@ -41,6 +41,9 @@ fn apply_origin(source: &str, origin: &Origin, result: &mut ParseResult) {
         if d.source.as_deref().is_none_or(|s| s == source) {
             d.source = Some(origin.source.clone());
             d.span = d.span.map(|s| shift(s, origin.offset));
+            for edit in d.fixes.iter_mut().flat_map(|f| &mut f.edits) {
+                edit.span = shift(edit.span, origin.offset);
+            }
         }
     }
 }
@@ -160,6 +163,7 @@ mod tests {
             source: source.map(Into::into),
             span: span.map(|(s, e)| Span::new(s, e)),
             code: None,
+            ..Diagnostic::default()
         }
     }
 
@@ -227,6 +231,24 @@ mod tests {
         );
         // Node spans stay relative to the text.
         assert_eq!(done.document.children, vec![paragraph((0, 5), vec![])]);
+    }
+
+    #[test]
+    fn origin_moves_fix_edits_too() {
+        let fixed = |at: (u32, u32)| lsdocs_protocol::Fix {
+            message: "f".into(),
+            edits: vec![lsdocs_protocol::TextEdit {
+                span: Span::new(at.0, at.1),
+                text: String::new(),
+            }],
+        };
+        let mut d = warning(Some("page.md"), Some((2, 5)));
+        d.fixes = vec![fixed((3, 4))];
+        let done = finish(
+            &params(None, Some(("/src/lib.rs", 100))),
+            result(vec![], vec![d]),
+        );
+        assert_eq!(done.diagnostics[0].fixes, vec![fixed((103, 104))]);
     }
 
     fn section(level: u8, mut children: Vec<Node>) -> Node {
