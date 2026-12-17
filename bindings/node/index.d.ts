@@ -98,6 +98,15 @@ export interface Diagnostic {
   source?: string
   span?: Span
   code?: string
+  /** Ways to fix it, the preferred first. */
+  fixes?: Fix[]
+  /** A linter's finding: never counted as a build warning or error. */
+  lint?: boolean
+}
+
+export interface Fix {
+  message: string
+  edits: { span: Span; text: string }[]
 }
 
 /** The project being built. */

@@ -20,7 +20,7 @@ use lsdocs_protocol::{Fragment, FragmentContext, Origin, ParseParams, ParseResul
 ///   paragraph's children. (Anything else is left as blocks.)
 /// - With an `origin`, diagnostics about the text (whose `source` is the
 ///   request's `source`, or none) name `origin.source`, and their spans are
-///   shifted by `origin.offset`. Node spans stay relative to the text.
+///   shifted by `origin.offset` (their fixes' edits too), or mapped through `origin.lines` (their fixes dropped). Node spans stay relative to the text.
 pub fn finish(params: &ParseParams, mut result: ParseResult) -> ParseResult {
     if let Some(Fragment {
         context: FragmentContext::Inline,
@@ -31,18 +31,67 @@ pub fn finish(params: &ParseParams, mut result: ParseResult) -> ParseResult {
         result.document.children = paragraph.children;
     }
     if let Some(origin) = &params.origin {
-        apply_origin(&params.source, origin, &mut result);
+        apply_origin(&params.source, &params.text, origin, &mut result);
     }
     result
 }
 
-fn apply_origin(source: &str, origin: &Origin, result: &mut ParseResult) {
+fn apply_origin(source: &str, text: &str, origin: &Origin, result: &mut ParseResult) {
     for d in &mut result.diagnostics {
         if d.source.as_deref().is_none_or(|s| s == source) {
             d.source = Some(origin.source.clone());
-            d.span = d.span.map(|s| shift(s, origin.offset));
+            if origin.lines.is_empty() {
+                d.span = d.span.map(|s| shift(s, origin.offset));
+                for edit in d.fixes.iter_mut().flat_map(|f| &mut f.edits) {
+                    edit.span = shift(edit.span, origin.offset);
+                }
+            } else {
+                // Edits would need the stripped markers back: dropped.
+                d.fixes.clear();
+                d.span = d.span.and_then(|s| {
+                    let start = map_offset(text, &origin.lines, s.start)?;
+                    let end = map_offset(text, &origin.lines, s.end)?;
+                    Some(Span::new(start, end.max(start)))
+                });
+            }
         }
     }
+}
+
+/// Maps byte offset `at` of fragment `text` into its source through
+/// `lines`, the source offset where each line of the text starts (see
+/// [`Origin::lines`]). An offset past the last mapped line, with only
+/// whitespace after that line, maps to the end of that line's text.
+/// `None` if `at` is past the text, or on a line `lines` doesn't cover.
+pub fn map_offset(text: &str, lines: &[u32], at: u32) -> Option<u32> {
+    let at = usize::try_from(at).ok()?;
+    if at > text.len() || lines.is_empty() {
+        return None;
+    }
+    let mut start = 0;
+    for (i, line) in text.split('\n').enumerate() {
+        let end = start + line.len();
+        if at <= end {
+            if let Some(&base) = lines.get(i) {
+                return base.checked_add(u32::try_from(at - start).ok()?);
+            }
+            break;
+        }
+        start = end + 1;
+    }
+    // Past the mapped lines: only trailing blank text may sit there.
+    let last = lines.len() - 1;
+    let (last_start, last_line) = text
+        .split('\n')
+        .scan(0, |pos, line| {
+            let at = *pos;
+            *pos += line.len() + 1;
+            Some((at, line))
+        })
+        .nth(last)?;
+    let rest = text.get(last_start + last_line.len()..)?;
+    rest.trim().is_empty().then_some(())?;
+    lines[last].checked_add(u32::try_from(last_line.len()).ok()?)
 }
 
 /// Adds `offset` to every span in `nodes`, recursively: for nodes parsed
@@ -160,6 +209,7 @@ mod tests {
             source: source.map(Into::into),
             span: span.map(|(s, e)| Span::new(s, e)),
             code: None,
+            ..Diagnostic::default()
         }
     }
 
@@ -171,9 +221,53 @@ mod tests {
             origin: origin.map(|(source, offset)| Origin {
                 source: source.into(),
                 offset,
+                ..Origin::default()
             }),
             ..ParseParams::default()
         }
+    }
+
+    #[test]
+    fn line_map_moves_spans() {
+        let mut d = warning(Some("page.md"), Some((4, 5)));
+        d.fixes = vec![lsdocs_protocol::Fix::default()];
+        let mut p = params(None, Some(("/src/m.py", 0)));
+        p.text = "ab\ncd\n".into();
+        if let Some(origin) = &mut p.origin {
+            origin.lines = vec![100, 200];
+        }
+        let done = finish(&p, result(vec![], vec![d]));
+        assert_eq!(done.diagnostics[0].span, Some(Span::new(201, 202)));
+        assert_eq!(done.diagnostics[0].source.as_deref(), Some("/src/m.py"));
+        assert!(done.diagnostics[0].fixes.is_empty());
+    }
+
+    #[test]
+    fn span_crossing_lines_maps_both_ends() {
+        let lines = [100, 200];
+        assert_eq!(map_offset("ab\ncd\n", &lines, 1), Some(101));
+        assert_eq!(map_offset("ab\ncd\n", &lines, 4), Some(201));
+    }
+
+    #[test]
+    fn span_at_text_end_maps() {
+        assert_eq!(map_offset("ab", &[7], 2), Some(9));
+        assert_eq!(map_offset("ab\n", &[7], 3), Some(9));
+        assert_eq!(map_offset("ab", &[7], 3), None);
+        assert_eq!(map_offset("ab\ncd", &[7], 4), None, "line 1 has no entry");
+    }
+
+    #[test]
+    fn crlf_source_lines_map() {
+        // The source is "ab\r\ncd"; the extractor dropped the `\r`.
+        assert_eq!(map_offset("ab\ncd", &[0, 4], 3), Some(4));
+        assert_eq!(map_offset("ab\ncd", &[0, 4], 5), Some(6));
+    }
+
+    #[test]
+    fn multibyte_lines_map() {
+        assert_eq!(map_offset("\u{e9}x\ny", &[10, 20], 2), Some(12));
+        assert_eq!(map_offset("\u{e9}x\ny", &[10, 20], 3), Some(13));
     }
 
     #[test]
@@ -227,6 +321,24 @@ mod tests {
         );
         // Node spans stay relative to the text.
         assert_eq!(done.document.children, vec![paragraph((0, 5), vec![])]);
+    }
+
+    #[test]
+    fn origin_moves_fix_edits_too() {
+        let fixed = |at: (u32, u32)| lsdocs_protocol::Fix {
+            message: "f".into(),
+            edits: vec![lsdocs_protocol::TextEdit {
+                span: Span::new(at.0, at.1),
+                text: String::new(),
+            }],
+        };
+        let mut d = warning(Some("page.md"), Some((2, 5)));
+        d.fixes = vec![fixed((3, 4))];
+        let done = finish(
+            &params(None, Some(("/src/lib.rs", 100))),
+            result(vec![], vec![d]),
+        );
+        assert_eq!(done.diagnostics[0].fixes, vec![fixed((103, 104))]);
     }
 
     fn section(level: u8, mut children: Vec<Node>) -> Node {
