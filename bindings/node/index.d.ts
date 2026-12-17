@@ -107,6 +107,8 @@ export interface Diagnostic {
 export interface Fix {
   message: string
   edits: { span: Span; text: string }[]
+  /** Whether it keeps the meaning, so tools may apply it without asking. */
+  safe?: boolean
 }
 
 /** The project being built. */
