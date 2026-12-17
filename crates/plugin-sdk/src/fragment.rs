@@ -331,6 +331,7 @@ mod tests {
                 span: Span::new(at.0, at.1),
                 text: String::new(),
             }],
+            safe: true,
         };
         let mut d = warning(Some("page.md"), Some((2, 5)));
         d.fixes = vec![fixed((3, 4))];
