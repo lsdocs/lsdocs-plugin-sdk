@@ -54,6 +54,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 // The derive names `::lsdocs_plugin_sdk`, also from inside this crate.
 extern crate self as lsdocs_plugin_sdk;
 
+mod cli;
 mod command;
 pub mod config;
 pub mod fragment;
@@ -61,6 +62,7 @@ pub mod hooks;
 pub mod links;
 pub mod shape;
 /// Derives [`shape::Shaped`] for a collection entry type; see [`shape`].
+pub use cli::main_with;
 pub use command::CommandHandler;
 pub use hooks::{
     Collection, DocumentOutput, EntryOf, FILES, Handler, Hook, Inspect, InspectDocument, Kind,
@@ -1376,9 +1378,19 @@ pub mod testing {
 // Serving
 // ---------------------------------------------------------------------------
 
-/// Runs `plugin` until the host is done with it, then returns an exit code.
-/// Use as the body of a plugin's `main`.
+/// The body of a plugin program's `main`: the command line every SDK
+/// plugin takes, from the process's arguments. `run-plugin` (or no
+/// arguments) serves the plugin until the host is done with it;
+/// `<command> [args...]` runs one of its commands standalone (no project,
+/// default settings); `--version` prints its version and the protocol
+/// version; `--help` lists these and its commands. See [`main_with`].
 pub fn main(plugin: Plugin) -> ExitCode {
+    main_with(plugin, std::env::args_os().skip(1).collect())
+}
+
+/// Serves `plugin` on a runtime of its own until the host is done with it,
+/// then returns an exit code.
+pub(crate) fn serve_blocking(plugin: Plugin) -> ExitCode {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
