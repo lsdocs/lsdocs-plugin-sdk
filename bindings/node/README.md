@@ -37,12 +37,16 @@ the plugin, or as `node shout.js <name> [args...]` anywhere:
 
 ```js
 plugin.command('count', 'Count the words in the files given', (args, cwd, ctx) => {
-  for (const name of args) console.log(name, fs.readFileSync(name, 'utf8').split(/\s+/).length)
+  for (const name of args) {
+    console.log(name, fs.readFileSync(path.resolve(cwd, name), 'utf8').split(/\s+/).length)
+  }
   return 0 // the exit code
 })
 ```
 
-Its handler gets the arguments untouched, the user's working directory and
+Its handler gets the arguments untouched, the user's working directory
+(resolve paths against it: under lsdocs the plugin runs in the project's
+directory) and
 the context, may read stdin and write to stdout, and returns the exit code.
 
 A hook declares what it reads and writes, always (`[]` for nothing): `Node`

@@ -28,7 +28,7 @@ use lsdocs_plugin_sdk::{
     BoxFuture, CommandHandler, Context, Event, EventSink, Kind, Plugin, Setup,
 };
 use lsdocs_plugin_sdk_bindings::{DynamicPlugin, Handler, Value};
-use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyRuntimeError, PySystemExit, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 
@@ -155,11 +155,36 @@ impl CommandHandler for PyCommand {
                 self.0.call1(py, (args, cwd, ctx))?.extract::<i32>(py)
             };
             run().unwrap_or_else(|err| {
+                if err.is_instance_of::<PySystemExit>(py) {
+                    return system_exit_code(py, &err);
+                }
                 err.print(py);
                 1
             })
         })
     }
+}
+
+/// The exit code a `SystemExit` stands for, as Python's own exit gives it:
+/// `None` is 0, an int is itself (1 if it is out of range), and anything
+/// else is printed to stderr and is 1. Printing a `SystemExit` with
+/// `PyErr::print` would end the whole process instead, before the host
+/// gets the command's result.
+fn system_exit_code(py: Python<'_>, err: &PyErr) -> i32 {
+    let Ok(code) = err.value(py).getattr("code") else {
+        return 1;
+    };
+    if code.is_none() {
+        return 0;
+    }
+    if code.is_instance_of::<PyInt>() {
+        return code.extract::<i32>().unwrap_or(1);
+    }
+    match code.str() {
+        Ok(text) => eprintln!("{}", text.to_string_lossy()),
+        Err(e) => e.print(py),
+    }
+    1
 }
 
 /// A plugin definition. Use `lsdocs_plugin.Plugin` rather than this class.

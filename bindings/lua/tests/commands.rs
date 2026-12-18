@@ -40,6 +40,13 @@ fn a_command_runs_standalone() {
 }
 
 #[test]
+fn an_out_of_range_exit_code_fails() {
+    for code in ["256", "-1"] {
+        assert_eq!(run(&["exit-with", code]).status.code(), Some(1), "{code}");
+    }
+}
+
+#[test]
 fn version_names_the_protocol() {
     let out = run(&["--version"]);
     assert_eq!(out.status.code(), Some(0));
