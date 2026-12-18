@@ -23,6 +23,30 @@ from . import Plugin, _native
 Result = tuple[dict[str, Any], list[dict[str, Any]]]
 
 
+@dataclass
+class CommandRun:
+    """What :func:`run_command` got back."""
+
+    exit_code: int
+    """The exit code the ``command`` request returned."""
+    status: int | None
+    """The program's exit status (None if a signal ended it)."""
+    stdout: bytes
+    stderr: bytes
+
+
+def run_command(
+    argv: list[str], name: str, args: list[str] | None = None, cwd: str = "."
+) -> CommandRun:
+    """Runs the command ``name`` in the plugin program ``argv`` as the host
+    does: starts it with ``LSDOCS_PIPE`` set (stdin closed, output
+    captured) and sends ``command`` over the pipe after ``initialize``."""
+    exit_code, status, stdout, stderr = _native.command_over_pipe(
+        list(argv), name, list(args or []), cwd
+    )
+    return CommandRun(exit_code, status, stdout, stderr)
+
+
 def call(
     plugin: Plugin,
     method: str,

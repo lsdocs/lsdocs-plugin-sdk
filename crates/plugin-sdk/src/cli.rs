@@ -91,7 +91,7 @@ fn program_name(plugin: &Plugin) -> String {
 
 /// An exit code as the platform takes it: `0..=255` as is, anything else
 /// a failure.
-pub(crate) fn exit_code(code: i32) -> ExitCode {
+fn exit_code(code: i32) -> ExitCode {
     u8::try_from(code).map_or(ExitCode::FAILURE, ExitCode::from)
 }
 
@@ -114,8 +114,20 @@ impl EventSink for Stderr {
 }
 
 /// Runs a command with no host: no project (the working directory as its
-/// root) and default settings.
-fn run_standalone(plugin: &Plugin, name: String, args: Vec<String>) -> ExitCode {
+/// root) and default settings, on this thread, inside a runtime of its
+/// own (so the handler's context can log).
+fn run_standalone(plugin: &Plugin, name: String, args: Vec<String>) -> i32 {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("{}: failed to start: {e}", plugin.name);
+            return 1;
+        }
+    };
+    let _entered = runtime.enter();
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let params = InitializeParams {
         project: ProjectInfo {
@@ -132,16 +144,22 @@ fn run_standalone(plugin: &Plugin, name: String, args: Vec<String>) -> ExitCode 
         cwd: cwd.to_string_lossy().into_owned(),
     };
     match plugin.run_command(params, &ctx) {
-        Ok(result) => exit_code(result.exit_code),
+        Ok(result) => result.exit_code,
         Err(message) => {
             eprintln!("{}: {message}", plugin.name);
-            ExitCode::from(2)
+            2
         }
     }
 }
 
 /// [`crate::main`] with the arguments given (without the program's name).
 pub fn main_with(plugin: Plugin, args: Vec<OsString>) -> ExitCode {
+    exit_code(main_code(plugin, args))
+}
+
+/// [`main_with`], returning the exit code as a number (for bindings, whose
+/// languages exit themselves). Codes outside `0..=255` mean failure.
+pub fn main_code(plugin: Plugin, args: Vec<OsString>) -> i32 {
     match action(&plugin, args) {
         Action::Serve => crate::serve_blocking(plugin),
         Action::Version => {
@@ -149,11 +167,11 @@ pub fn main_with(plugin: Plugin, args: Vec<OsString>) -> ExitCode {
                 "{} {} (protocol {PROTOCOL_VERSION})",
                 plugin.name, plugin.version
             );
-            ExitCode::SUCCESS
+            0
         }
         Action::Help => {
             print!("{}", help(&plugin, &program_name(&plugin)));
-            ExitCode::SUCCESS
+            0
         }
         Action::Command(name, args) => run_standalone(&plugin, name, args),
         Action::Usage(problem) => {
@@ -162,7 +180,7 @@ pub fn main_with(plugin: Plugin, args: Vec<OsString>) -> ExitCode {
                 plugin.name,
                 help(&plugin, &program_name(&plugin))
             );
-            ExitCode::from(2)
+            2
         }
     }
 }

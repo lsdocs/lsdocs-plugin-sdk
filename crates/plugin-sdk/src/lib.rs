@@ -62,7 +62,7 @@ pub mod hooks;
 pub mod links;
 pub mod shape;
 /// Derives [`shape::Shaped`] for a collection entry type; see [`shape`].
-pub use cli::main_with;
+pub use cli::{main_code, main_with};
 pub use command::CommandHandler;
 pub use hooks::{
     Collection, DocumentOutput, EntryOf, FILES, Handler, Hook, Inspect, InspectDocument, Kind,
@@ -1062,6 +1062,83 @@ pub mod testing {
         }
     }
 
+    /// What [`command_over_pipe`] got back: the command's exit code and the
+    /// program's output.
+    #[derive(Debug)]
+    pub struct CommandRun {
+        /// The exit code the `command` request returned.
+        pub exit_code: i32,
+        /// The program's exit status and what it wrote to stdout and stderr.
+        pub output: std::process::Output,
+    }
+
+    /// Runs one command in a plugin program as the host does: starts
+    /// `program` with `LSDOCS_PIPE` set (stdin null, stdout and stderr
+    /// captured), then sends `initialize`, `initialized`, `command` and
+    /// `shutdown`/`exit` over the pipe. Times out after 60 seconds.
+    pub fn command_over_pipe(
+        mut program: std::process::Command,
+        params: CommandParams,
+    ) -> Result<CommandRun, String> {
+        use std::process::Stdio;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        runtime.block_on(async move {
+            let name = pipe::unique_name();
+            let listener =
+                pipe::Listener::bind(&name).map_err(|e| format!("cannot listen: {e}"))?;
+            let child = program
+                .env(pipe::ENV_VAR, &name)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("cannot start the program: {e}"))?;
+            // Collect the output as it comes, so a full pipe cannot stall
+            // the program.
+            let waiter = std::thread::spawn(move || child.wait_with_output());
+            let session = async {
+                let transport = listener
+                    .accept()
+                    .await
+                    .map_err(|e| format!("the program did not connect: {e}"))?;
+                let (host, connection) =
+                    lsdocs_rpc::connect(transport, Router::new(), Options::default());
+                let running = tokio::spawn(connection.run());
+                let failed = |e: lsdocs_rpc::Error| e.to_string();
+                host.request::<request::Initialize>(&InitializeParams::default())
+                    .await
+                    .map_err(failed)?;
+                host.notify::<notification::Initialized>(&InitializedParams::default())
+                    .await
+                    .map_err(failed)?;
+                let result = host
+                    .request::<request::Command>(&params)
+                    .await
+                    .map_err(failed)?;
+                host.request::<request::Shutdown>(&())
+                    .await
+                    .map_err(failed)?;
+                host.notify::<notification::Exit>(&())
+                    .await
+                    .map_err(failed)?;
+                let _ = running.await;
+                Ok::<_, String>(result.exit_code)
+            };
+            let exit_code = tokio::time::timeout(std::time::Duration::from_secs(60), session)
+                .await
+                .map_err(|_| "the command timed out".to_owned())??;
+            let output = tokio::task::spawn_blocking(move || waiter.join())
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|_| "waiting for the program failed".to_owned())?
+                .map_err(|e| e.to_string())?;
+            Ok(CommandRun { exit_code, output })
+        })
+    }
+
     /// A context for `initialize` whose events (logs, progress, notified
     /// diagnostics) are dropped.
     pub fn context(setup: &Setup) -> Context {
@@ -1390,7 +1467,7 @@ pub fn main(plugin: Plugin) -> ExitCode {
 
 /// Serves `plugin` on a runtime of its own until the host is done with it,
 /// then returns an exit code.
-pub(crate) fn serve_blocking(plugin: Plugin) -> ExitCode {
+pub(crate) fn serve_blocking(plugin: Plugin) -> i32 {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -1398,15 +1475,15 @@ pub(crate) fn serve_blocking(plugin: Plugin) -> ExitCode {
         Ok(rt) => rt,
         Err(e) => {
             eprintln!("{}: failed to start: {e}", plugin.name);
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     let name = plugin.name.clone();
     match runtime.block_on(serve(plugin)) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => 0,
         Err(e) => {
             eprintln!("{name}: {e}");
-            ExitCode::FAILURE
+            1
         }
     }
 }

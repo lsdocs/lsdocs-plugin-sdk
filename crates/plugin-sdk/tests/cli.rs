@@ -85,3 +85,20 @@ fn unknown_is_usage_error() {
     assert!(err.contains("nope"), "{err}");
     assert!(err.contains("run-plugin"), "{err}");
 }
+
+#[test]
+fn served_command_writes_to_stdout() {
+    use lsdocs_plugin_sdk::protocol::CommandParams;
+    let run = lsdocs_plugin_sdk::testing::command_over_pipe(
+        Command::new(example()),
+        CommandParams {
+            name: "echo".into(),
+            args: vec!["hi".into()],
+            cwd: ".".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(run.exit_code, 0);
+    assert!(run.output.status.success());
+    assert_eq!(stdout(&run.output), "hi\n");
+}

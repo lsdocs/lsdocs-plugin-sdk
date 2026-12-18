@@ -6,7 +6,9 @@
 //! - `NativePlugin`: a plugin definition holding Python callables.
 //! - `Context`: what handlers receive alongside their params, and
 //!   `Stash`, its `stash`.
-//! - `serve(plugin)`: runs the plugin until the host is done with it.
+//! - `serve(plugin)`: runs the plugin until the host is done with it;
+//!   `main(plugin, args)`: the program's command line (see the SDK's `main`).
+//! - `command_over_pipe(...)`: runs one command as the host does, for tests.
 //! - `call(plugin, method, params, ...)`: runs one handler in-process with a
 //!   fake host, for tests; `run(plugin, documents, ...)` runs every hook.
 //!
@@ -14,13 +16,17 @@
 //! (`max_concurrency` defaults to 1), while the protocol runs in Rust with
 //! the GIL released.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use lsdocs_plugin_sdk::protocol::{
-    Builtins, Data, Defines, Diagnostic, FileContent, HookDocumentParams, HookProjectParams,
-    InitializeParams, LogLevel, PROTOCOL_VERSION, ParseParams, ProjectInfo, RenderParams, SiteInfo,
+    Builtins, CommandParams, CommandSpec, Data, Defines, Diagnostic, FileContent,
+    HookDocumentParams, HookProjectParams, InitializeParams, LogLevel, PROTOCOL_VERSION,
+    ParseParams, ProjectInfo, RenderParams, SiteInfo,
 };
-use lsdocs_plugin_sdk::{BoxFuture, Context, Event, EventSink, Kind, Plugin, Setup};
+use lsdocs_plugin_sdk::{
+    BoxFuture, CommandHandler, Context, Event, EventSink, Kind, Plugin, Setup,
+};
 use lsdocs_plugin_sdk_bindings::{DynamicPlugin, Handler, Value};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -126,6 +132,36 @@ fn py_handler(func: Py<PyAny>) -> Handler {
     )
 }
 
+/// A Python callable `(args, cwd, ctx) -> int` as a command handler. An
+/// exception is printed to stderr and makes the exit code 1.
+struct PyCommand(Py<PyAny>);
+
+impl CommandHandler for PyCommand {
+    fn run(&self, args: Vec<String>, cwd: PathBuf, ctx: &Context) -> i32 {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            eprintln!("lsdocs_plugin: a command ran outside a runtime");
+            return 1;
+        };
+        Python::attach(|py| {
+            let run = || -> PyResult<i32> {
+                let ctx = Py::new(
+                    py,
+                    PyContext {
+                        ctx: ctx.clone(),
+                        handle,
+                    },
+                )?;
+                let cwd = cwd.to_string_lossy().into_owned();
+                self.0.call1(py, (args, cwd, ctx))?.extract::<i32>(py)
+            };
+            run().unwrap_or_else(|err| {
+                err.print(py);
+                1
+            })
+        })
+    }
+}
+
 /// A plugin definition. Use `lsdocs_plugin.Plugin` rather than this class.
 #[pyclass(module = "lsdocs_plugin._native")]
 struct NativePlugin {
@@ -209,6 +245,25 @@ impl NativePlugin {
         let defines: Defines = serde_json::from_value(to_value(&defines)?)
             .map_err(|e| PyValueError::new_err(format!("invalid definitions: {e}")))?;
         self.inner.defines = Some(defines);
+        Ok(())
+    }
+
+    /// Adds a command: `func(args, cwd, ctx)` returns the exit code.
+    fn add_command(&mut self, name: String, summary: String, func: Py<PyAny>) -> PyResult<()> {
+        if !lsdocs_plugin_sdk::protocol::valid_command_name(&name) {
+            return Err(PyValueError::new_err(format!(
+                "the command name `{name}` is not valid (lowercase letters, digits and `-`, \
+                 starting with a letter)"
+            )));
+        }
+        if self.inner.commands.iter().any(|(c, _)| c.name == name) {
+            return Err(PyValueError::new_err(format!(
+                "two commands are named `{name}`"
+            )));
+        }
+        self.inner
+            .commands
+            .push((CommandSpec { name, summary }, Arc::new(PyCommand(func))));
         Ok(())
     }
 
@@ -426,6 +481,47 @@ fn serve(py: Python<'_>, plugin: &NativePlugin) -> PyResult<()> {
         .map_err(|e| PyRuntimeError::new_err(e.to_string()))
 }
 
+/// The program's command line over `args` (without the program's name),
+/// returning the exit code; see the SDK's `main`.
+#[pyfunction]
+fn main(py: Python<'_>, plugin: &NativePlugin, args: Vec<String>) -> i32 {
+    let plugin = plugin.inner.clone().into_plugin();
+    let args = args.into_iter().map(Into::into).collect();
+    py.detach(|| lsdocs_plugin_sdk::main_code(plugin, args))
+}
+
+/// A command's exit code, the program's exit status, stdout and stderr.
+type CommandOutput<'py> = (i32, Option<i32>, Bound<'py, PyBytes>, Bound<'py, PyBytes>);
+
+/// Starts `argv` with `LSDOCS_PIPE` set and runs the command `name` with
+/// `args` in `cwd` over the pipe, as the host does. Returns the command's
+/// exit code, the program's exit status (None if killed by a signal), and
+/// its stdout and stderr.
+#[pyfunction]
+fn command_over_pipe<'py>(
+    py: Python<'py>,
+    argv: Vec<String>,
+    name: String,
+    args: Vec<String>,
+    cwd: String,
+) -> PyResult<CommandOutput<'py>> {
+    let (program, rest) = argv
+        .split_first()
+        .ok_or_else(|| PyValueError::new_err("argv is empty"))?;
+    let mut command = std::process::Command::new(program);
+    command.args(rest);
+    let params = CommandParams { name, args, cwd };
+    let run = py
+        .detach(|| lsdocs_plugin_sdk::testing::command_over_pipe(command, params))
+        .map_err(PyRuntimeError::new_err)?;
+    Ok((
+        run.exit_code,
+        run.output.status.code(),
+        PyBytes::new(py, &run.output.stdout),
+        PyBytes::new(py, &run.output.stderr),
+    ))
+}
+
 /// Checks a data item in wire form (e.g. `{"node": "heading"}`); raises
 /// `ValueError` if it is malformed.
 #[pyfunction]
@@ -638,6 +734,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyContext>()?;
     m.add_class::<PyStash>()?;
     m.add_function(wrap_pyfunction!(serve, m)?)?;
+    m.add_function(wrap_pyfunction!(main, m)?)?;
+    m.add_function(wrap_pyfunction!(command_over_pipe, m)?)?;
     m.add_function(wrap_pyfunction!(call, m)?)?;
     m.add_function(wrap_pyfunction!(run, m)?)?;
     m.add_function(wrap_pyfunction!(check_data, m)?)?;
