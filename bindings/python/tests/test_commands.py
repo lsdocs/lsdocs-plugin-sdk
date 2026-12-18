@@ -4,12 +4,17 @@ host over a pipe with the handler's prints on stdout."""
 import subprocess
 import sys
 import textwrap
+import time
+
+import pytest
 
 from lsdocs_plugin import PROTOCOL_VERSION, Plugin, testing
 
 SCRIPT = textwrap.dedent(
     """
+    import signal
     import sys
+    import time
 
     from lsdocs_plugin import Plugin
 
@@ -30,6 +35,12 @@ SCRIPT = textwrap.dedent(
         if not args:
             sys.exit()
         sys.exit(int(args[0]) if args[0].lstrip("-").isdigit() else args[0])
+
+    @plugin.command("interrupted", "Get SIGINT (as from Ctrl+C), then wait")
+    def interrupted(args, cwd, ctx):
+        signal.raise_signal(signal.SIGINT)
+        time.sleep(10)
+        return 0
 
     if __name__ == "__main__":
         plugin.main()
@@ -94,3 +105,13 @@ def test_sys_exit_is_the_exit_code(tmp_path):
         assert run(tmp_path, "sys-exit", *args).returncode == code
     served = testing.run_command(argv, "sys-exit", ["bad argument"])
     assert "bad argument" in served.stderr.decode()
+
+
+def test_ctrl_c_ends_a_served_plugin(tmp_path):
+    # A served command runs on a worker thread while the main thread waits
+    # in native code, so Python's SIGINT handler would never run, and Ctrl+C
+    # (which lsdocs leaves to the plugin) must end the process instead.
+    start = time.monotonic()
+    with pytest.raises(RuntimeError):
+        testing.run_command([sys.executable, script(tmp_path)], "interrupted")
+    assert time.monotonic() - start < 8

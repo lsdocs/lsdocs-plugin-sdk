@@ -1,6 +1,6 @@
 # lsdocs-plugin
 
-Write [lsdocs](../../../ROADMAP.md) plugins in Python.
+Write [lsdocs](https://lsdocs.github.io) plugins in Python.
 
 ```python
 from lsdocs_plugin import Node, Plugin, Scope, Stage
@@ -37,6 +37,8 @@ the plugin offers, run as `lsdocs <name> [args...]` in a project that uses
 the plugin, or as `python shout.py <name> [args...]` anywhere:
 
 ```python
+import os
+
 @plugin.command("count", "Count the words in the files given")
 def count(args, cwd, ctx):
     for name in args:

@@ -1,6 +1,6 @@
 # @lsdocs/plugin
 
-Write [lsdocs](../../../ROADMAP.md) plugins in JavaScript or TypeScript.
+Write [lsdocs](https://lsdocs.github.io) plugins in JavaScript or TypeScript.
 
 ```js
 const { definePlugin, Node, Scope, Stage } = require('@lsdocs/plugin')
@@ -36,6 +36,9 @@ the plugin offers, run as `lsdocs <name> [args...]` in a project that uses
 the plugin, or as `node shout.js <name> [args...]` anywhere:
 
 ```js
+const fs = require('node:fs')
+const path = require('node:path')
+
 plugin.command('count', 'Count the words in the files given', (args, cwd, ctx) => {
   for (const name of args) {
     console.log(name, fs.readFileSync(path.resolve(cwd, name), 'utf8').split(/\s+/).length)
