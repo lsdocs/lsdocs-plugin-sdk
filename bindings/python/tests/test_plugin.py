@@ -679,3 +679,28 @@ def test_defines_are_declared_per_session():
         "defines"
     ]
     assert defines == {"nodes": [{"name": "custom:note"}, {"name": "custom:x", "override": True}]}
+
+
+def test_declared_descriptions_reach_the_host():
+    plugin = Plugin("p")
+    plugin.defines(
+        directives=[
+            {
+                "name": "aside",
+                "description": "A side note.",
+                "options": {"class": "value", "hidden": {"kind": "flag", "description": "Leave it out."}},
+            }
+        ],
+        roles=[{"name": "kbd", "description": "A key."}],
+    )
+    defines = testing.call(plugin, "initialize", {"protocol_version": PROTOCOL_VERSION})[0]["capabilities"][
+        "defines"
+    ]
+    assert defines["directives"] == [
+        {
+            "name": "aside",
+            "description": "A side note.",
+            "options": {"class": "value", "hidden": {"kind": "flag", "description": "Leave it out."}},
+        }
+    ]
+    assert defines["roles"] == [{"name": "kbd", "description": "A key."}]

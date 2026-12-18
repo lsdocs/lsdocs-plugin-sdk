@@ -559,6 +559,29 @@ test('defines are declared per session', async () => {
   })
 })
 
+test('declared descriptions reach the host', async () => {
+  const plugin = definePlugin({ name: 'p' })
+  plugin.defines({
+    directives: [
+      {
+        name: 'aside',
+        description: 'A side note.',
+        options: { class: 'value', hidden: { kind: 'flag', description: 'Leave it out.' } },
+      },
+    ],
+    roles: [{ name: 'kbd', description: 'A key.' }],
+  })
+  const { result } = await testing.call(plugin, 'initialize', { protocol_version: PROTOCOL_VERSION })
+  assert.deepEqual(result.capabilities.defines.directives, [
+    {
+      name: 'aside',
+      description: 'A side note.',
+      options: { class: 'value', hidden: { kind: 'flag', description: 'Leave it out.' } },
+    },
+  ])
+  assert.deepEqual(result.capabilities.defines.roles, [{ name: 'kbd', description: 'A key.' }])
+})
+
 test('every node kind of the SDK has a member', () => {
   const kinds = require('../native.js').nodeKinds()
   assert.deepEqual(Object.keys(Node), kinds.map((k) => k.toUpperCase()))

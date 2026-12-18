@@ -329,7 +329,10 @@ class Plugin:
         """Declares what the plugin defines: node kinds (``"custom:<kind>"``,
         or ``{"name": ..., "override": True}``), block directives and inline
         roles (dicts shaped like the protocol's ``DirectiveSyntax`` and
-        ``RoleSyntax``, plus ``"override"``)."""
+        ``RoleSyntax``, plus ``"override"``). Each may have a ``"description"``
+        (Markdown, shown in editors' completion menus and on hover), and a
+        directive's option is its kind (``"flag"``) or
+        ``{"kind": "flag", "description": ...}``."""
         self._native.set_defines(
             {
                 "nodes": [{"name": n} if isinstance(n, str) else n for n in nodes],
@@ -348,7 +351,7 @@ class Plugin:
         """Registers the parser for files with these extensions (no dot).
         ``directives`` and ``roles`` are the ones the format builds in
         (dicts shaped like the protocol's ``DirectiveSyntax`` and
-        ``RoleSyntax``)."""
+        ``RoleSyntax``, descriptions included, as for :meth:`defines`)."""
         exts = list(extensions)
         builtins = {"directives": list(directives), "roles": list(roles)}
 
