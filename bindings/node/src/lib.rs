@@ -4,7 +4,10 @@
 //! wraps:
 //!
 //! - `NativePlugin`: a plugin definition holding JS handler functions.
-//! - `serve(plugin)`: runs the plugin until the host is done (a Promise).
+//! - `serve(plugin)`: runs the plugin until the host is done (a Promise);
+//!   `main(plugin, args)`: the program's command line (a Promise of the
+//!   exit code; see the SDK's `main`).
+//! - `commandOverPipe(...)`: runs one command as the host does, for tests.
 //! - `call(plugin, method, params, ...)`: runs one handler in-process with
 //!   a fake host, for tests (a Promise); `run(plugin, documents, ...)` runs
 //!   every hook.
@@ -20,14 +23,17 @@
 //! progress, diagnostics) recorded during the call are sent to the host once
 //! the handler finishes.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use lsdocs_plugin_sdk::protocol::{
-    Builtins, Data, Defines, Diagnostic, FileContent, HookDocumentParams, HookProjectParams,
-    InitializeParams, LogLevel, PROTOCOL_VERSION as VERSION, ParseParams, ProjectInfo,
-    RenderParams, SiteInfo,
+    Builtins, CommandParams, CommandSpec, Data, Defines, Diagnostic, FileContent,
+    HookDocumentParams, HookProjectParams, InitializeParams, LogLevel, PROTOCOL_VERSION as VERSION,
+    ParseParams, ProjectInfo, RenderParams, SiteInfo,
 };
-use lsdocs_plugin_sdk::{BoxFuture, Context, Event, EventSink, Kind, Plugin, PluginError, Setup};
+use lsdocs_plugin_sdk::{
+    BoxFuture, CommandHandler, Context, Event, EventSink, Kind, Plugin, PluginError, Setup,
+};
 use lsdocs_plugin_sdk_bindings::{DynamicPlugin, Handler, Value, collections_read};
 use napi::bindgen_prelude::{Buffer, Function, Promise, PromiseRaw};
 use napi::threadsafe_function::ThreadsafeFunction;
@@ -155,6 +161,34 @@ fn build(handler: Function<'_, String, Promise<String>>, declared: Declared) -> 
     Ok(js_handler(tsfn, declared))
 }
 
+/// A command whose handler is a wrapped JS function: its params are
+/// `{"args", "cwd"}` and its result the exit code. The handler runs on
+/// the JS thread; this waits for it on the worker thread the SDK runs
+/// commands on.
+struct JsCommand(Handler);
+
+impl CommandHandler for JsCommand {
+    fn run(&self, args: Vec<String>, cwd: PathBuf, ctx: &Context) -> i32 {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            eprintln!("/plugin: a command ran outside a runtime");
+            return 1;
+        };
+        let params = serde_json::json!({ "args": args, "cwd": cwd.to_string_lossy() });
+        match handle.block_on((self.0)(params, ctx.clone())) {
+            Ok(Value::Null) => 0,
+            Ok(Value::Number(n)) => n.as_i64().and_then(|n| i32::try_from(n).ok()).unwrap_or(1),
+            Ok(other) => {
+                eprintln!("/plugin: a command returned {other}, not an exit code");
+                1
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                1
+            }
+        }
+    }
+}
+
 /// A JSON list of data items, checked.
 fn data_list(what: &str, json: Option<String>) -> Result<Vec<Data>> {
     let Some(json) = json else {
@@ -262,6 +296,31 @@ impl NativePlugin {
         Ok(())
     }
 
+    /// Adds a command; the handler's result is the exit code. Fails (as an
+    /// `InvalidArg` error) on an invalid or repeated name.
+    #[napi]
+    pub fn add_command(
+        &mut self,
+        name: String,
+        summary: String,
+        handler: Function<'_, String, Promise<String>>,
+    ) -> Result<()> {
+        if !lsdocs_plugin_sdk::protocol::valid_command_name(&name) {
+            return Err(invalid_arg(format!(
+                "the command name `{name}` is not valid (lowercase letters, digits and `-`, \
+                 starting with a letter)"
+            )));
+        }
+        if self.inner.commands.iter().any(|(c, _)| c.name == name) {
+            return Err(invalid_arg(format!("two commands are named `{name}`")));
+        }
+        let handler = build(handler, Declared::default())?;
+        self.inner
+            .commands
+            .push((CommandSpec { name, summary }, Arc::new(JsCommand(handler))));
+        Ok(())
+    }
+
     /// Sets what the plugin defines: `Defines` as JSON.
     #[napi]
     pub fn set_defines(&mut self, defines: String) -> Result<()> {
@@ -337,6 +396,69 @@ pub fn node_kinds() -> Vec<String> {
 pub fn serve<'env>(env: &'env Env, plugin: &NativePlugin) -> Result<PromiseRaw<'env, ()>> {
     let plugin = plugin.inner.clone().into_plugin();
     env.spawn_future(async move { lsdocs_plugin_sdk::serve(plugin).await.map_err(to_napi) })
+}
+
+/// The program's command line over `args` (without the program's name):
+/// resolves to the exit code. Runs on a worker thread, so command handlers
+/// (on the JS thread) can run meanwhile.
+#[napi]
+pub fn main<'env>(
+    env: &'env Env,
+    plugin: &NativePlugin,
+    args: Vec<String>,
+) -> Result<PromiseRaw<'env, i32>> {
+    let plugin = plugin.inner.clone().into_plugin();
+    let args = args.into_iter().map(Into::into).collect();
+    env.spawn_future(async move {
+        tokio::task::spawn_blocking(move || lsdocs_plugin_sdk::main_code(plugin, args))
+            .await
+            .map_err(to_napi)
+    })
+}
+
+/// What `commandOverPipe` resolves to.
+#[napi(object)]
+pub struct CommandRun {
+    /// The exit code the `command` request returned.
+    pub exit_code: i32,
+    /// The program's exit status (null if a signal ended it).
+    pub status: Option<i32>,
+    /// What the program wrote to stdout.
+    pub stdout: Buffer,
+    /// What the program wrote to stderr.
+    pub stderr: Buffer,
+}
+
+/// Starts `argv` with `LSDOCS_PIPE` set and runs the command `name` with
+/// `args` in `cwd` over the pipe, as the host does, for tests.
+#[napi]
+pub fn command_over_pipe<'env>(
+    env: &'env Env,
+    argv: Vec<String>,
+    name: String,
+    args: Vec<String>,
+    cwd: String,
+) -> Result<PromiseRaw<'env, CommandRun>> {
+    let (program, rest) = argv
+        .split_first()
+        .ok_or_else(|| invalid_arg("argv is empty"))?;
+    let mut command = std::process::Command::new(program);
+    command.args(rest);
+    let params = CommandParams { name, args, cwd };
+    env.spawn_future(async move {
+        let run = tokio::task::spawn_blocking(move || {
+            lsdocs_plugin_sdk::testing::command_over_pipe(command, params)
+        })
+        .await
+        .map_err(to_napi)?
+        .map_err(to_napi)?;
+        Ok(CommandRun {
+            exit_code: run.exit_code,
+            status: run.output.status.code(),
+            stdout: run.output.stdout.into(),
+            stderr: run.output.stderr.into(),
+        })
+    })
 }
 
 /// Records events for `call`.

@@ -17,17 +17,33 @@ plugin.hook(
   },
 )
 
-if (require.main === module) plugin.serve()
+if (require.main === module) plugin.main()
 ```
 
-Use it from `lsdocs.toml`:
+Use it from `lsdocs.toml` with the command that starts it (or
+`["npx", "lsdocs-shout"]` for a published package's bin):
 
 ```toml
 [[plugins]]
 name = "shout"
-runtime = "node"
-entry = "shout.js"
+command = ["node", "shout.js"]
 ```
+
+`plugin.main()` is the program's command line: no arguments (or
+`run-plugin`) serves the plugin, `--version` prints its version and the
+protocol's, `--help` lists its commands. A command is a command-line tool
+the plugin offers, run as `lsdocs <name> [args...]` in a project that uses
+the plugin, or as `node shout.js <name> [args...]` anywhere:
+
+```js
+plugin.command('count', 'Count the words in the files given', (args, cwd, ctx) => {
+  for (const name of args) console.log(name, fs.readFileSync(name, 'utf8').split(/\s+/).length)
+  return 0 // the exit code
+})
+```
+
+Its handler gets the arguments untouched, the user's working directory and
+the context, may read stdin and write to stdout, and returns the exit code.
 
 A hook declares what it reads and writes, always (`[]` for nothing): `Node`
 kinds, `custom(kind)`, `directive(name)`, `role(name)` (`role('py:*')` for a
@@ -52,8 +68,9 @@ definitions. Bad names, and a hook without `reads` or `writes`, throw
 Handlers may be `async`. Types for params, results and document nodes are in
 `index.d.ts`. `@lsdocs/plugin/testing` runs handlers in-process for unit
 tests (`collections` and `stash` in the options deliver entries and set the
-stash), and `testing.run(plugin, documents)` runs every hook, delivering
-collections between them. `examples/transform-toc.js` is a full plugin: a port of the
+stash), `testing.run(plugin, documents)` runs every hook, delivering
+collections between them, and `testing.runCommand(argv, name, args)` runs a
+command in a plugin program as the host does. `examples/transform-toc.js` is a full plugin: a port of the
 first-party table-of-contents transformer, type-checked against the types.
 
 Context events (`ctx.log`, `ctx.progress`, `ctx.diagnostic`) reach the host

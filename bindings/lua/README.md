@@ -27,14 +27,31 @@ plugin:hook({
   return doc -- shorthand for { document = doc }
 end)
 
-plugin:serve()
+os.exit(plugin:main())
 ```
 
-The site config runs it like any plugin: `command = ["lua", "shout.lua"]`.
+The project config runs it like any plugin: `command = ["lua", "shout.lua"]`.
+
+`plugin:main()` is the program's command line over `arg`, and returns the
+exit code: no arguments (or `run-plugin`) serves the plugin, `--version`
+prints its version and the protocol's, `--help` lists its commands. A
+command is a command-line tool the plugin offers, run as
+`lsdocs <name> [args...]` in a project that uses the plugin, or as
+`lua shout.lua <name> [args...]` anywhere:
+
+```lua
+plugin:command("count", "Count the arguments", function(args, cwd, ctx)
+  print(#args)
+  return 0 -- the exit code (nil is 0)
+end)
+```
+
+Its handler gets the arguments untouched, the user's working directory and
+the context, may read stdin and print to stdout, and returns the exit code.
 
 - `lsdocs_plugin.plugin(name, version, options)`: `options.config_files`
   lists the settings files the plugin reads, relative to `.config/`, with
-  `{name}` for its name in the site config
+  `{name}` for its name in the project config
   (`"lsdocs/{name}/settings.toml"`).
 - Hooks: `plugin:hook({ id=, scope=, stage=, priority=, reads=, writes= },
   f)`. `scope` is `lsdocs.Scope.DOCUMENT` or `.PROJECT`, `stage` one of
@@ -75,6 +92,7 @@ The site config runs it like any plugin: `command = ["lua", "shout.lua"]`.
   `name`); `ctx:log(level, message)`, `ctx:debug/info/warn/error(message)`,
   `ctx:progress(message, percentage)`, `ctx:diagnostic(t)`.
 - `plugin:capabilities()`, `plugin:serve()` (until the host is done),
+  `plugin:main()` (the command line; returns the exit code),
   and for tests `lsdocs_plugin.call(plugin, method, params, options)`,
   which runs one handler in-process as the host would and returns
   `result, events` (`options`: `project`, `site`, `settings`, `config`,

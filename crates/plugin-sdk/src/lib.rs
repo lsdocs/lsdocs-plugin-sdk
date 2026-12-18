@@ -54,28 +54,32 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 // The derive names `::lsdocs_plugin_sdk`, also from inside this crate.
 extern crate self as lsdocs_plugin_sdk;
 
+mod cli;
+mod command;
 pub mod config;
 pub mod fragment;
 pub mod hooks;
 pub mod links;
 pub mod shape;
+/// Derives [`shape::Shaped`] for a collection entry type; see [`shape`].
+pub use cli::{main_code, main_with};
+pub use command::CommandHandler;
 pub use hooks::{
     Collection, DocumentOutput, EntryOf, FILES, Handler, Hook, Inspect, InspectDocument, Kind,
     PAGES, Priority, Project, ProjectOutput, RenderResultExt, Rewrite, RewriteDocument, RunProject,
 };
 use hooks::{Collections, HookFn, Registered};
-/// Derives [`shape::Shaped`] for a collection entry type; see [`shape`].
 pub use lsdocs_plugin_sdk_derive::Shape;
 pub use lsdocs_protocol as protocol;
 pub use lsdocs_protocol::doctree;
 use lsdocs_protocol::doctree::Value;
 use lsdocs_protocol::{
-    Builtins, Capabilities, CollectionParams, ConfigInfo, Data, Defines, Diagnostic,
-    DiagnosticsParams, Entry, FileContent, HookDecl, HookDocumentParams, HookDocumentResult,
-    HookProjectParams, HookProjectResult, HostParseParams, InitializeParams, InitializeResult,
-    InitializedParams, LogLevel, LogParams, PROTOCOL_VERSION, ParseCapability, ParseParams,
-    ParseResult, ProgramInfo, ProgressParams, ProjectInfo, RenderCapability, RenderParams,
-    RenderResult, SiteInfo, Syntax, notification, request,
+    Builtins, Capabilities, CollectionParams, CommandParams, CommandResult, CommandSpec,
+    ConfigInfo, Data, Defines, Diagnostic, DiagnosticsParams, Entry, FileContent, HookDecl,
+    HookDocumentParams, HookDocumentResult, HookProjectParams, HookProjectResult, HostParseParams,
+    InitializeParams, InitializeResult, InitializedParams, LogLevel, LogParams, PROTOCOL_VERSION,
+    ParseCapability, ParseParams, ParseResult, ProgramInfo, ProgressParams, ProjectInfo,
+    RenderCapability, RenderParams, RenderResult, SiteInfo, Syntax, notification, request,
 };
 /// Tracing target for wire logs; enable it at TRACE level to log every
 /// protocol message.
@@ -251,6 +255,7 @@ pub struct Plugin {
     hooks: Vec<Registered>,
     settings: Option<SettingsFn>,
     output_prefix: Option<PrefixFn>,
+    commands: Vec<command::Registered>,
 }
 
 /// Computes a plugin's cache key from its session's setup.
@@ -317,7 +322,45 @@ impl Plugin {
             hooks: Vec::new(),
             settings: None,
             output_prefix: None,
+            commands: Vec::new(),
         }
+    }
+
+    /// Adds a command: a command-line tool the plugin offers, run as
+    /// `lsdocs <name> [args...]` in a project that uses the plugin, or as
+    /// `<program> <name> [args...]` (see [`main`]). `summary` is one line
+    /// of plain text. Commands are listed in the order they are added;
+    /// invalid or duplicate names make [`Plugin::setup`] fail.
+    pub fn command(
+        mut self,
+        name: impl Into<String>,
+        summary: impl Into<String>,
+        handler: impl CommandHandler,
+    ) -> Self {
+        self.commands.push(command::Registered {
+            spec: CommandSpec {
+                name: name.into(),
+                summary: summary.into(),
+            },
+            handler: Arc::new(handler),
+        });
+        self
+    }
+
+    /// The commands the plugin offers, in the order they were added.
+    pub fn commands(&self) -> Vec<CommandSpec> {
+        self.commands.iter().map(|c| c.spec.clone()).collect()
+    }
+
+    /// Runs the command `params` names with `ctx`, on this thread: the
+    /// handler may block on stdin. Fails if the plugin offers no command
+    /// of that name.
+    pub fn run_command(
+        &self,
+        params: CommandParams,
+        ctx: &Context,
+    ) -> Result<CommandResult, String> {
+        command::run(&self.commands, params, ctx)
     }
 
     /// Adds a hook: its declaration and the handler that runs it. The
@@ -434,6 +477,7 @@ impl Plugin {
         if let Some(renderer) = &self.renderer {
             hooks::check_render(&renderer.reads(), &renderer.writes())?;
         }
+        command::check(&self.commands)?;
         let loaded = match &self.settings {
             Some(loader) => loader(&params.config)?,
             None => config::Loaded::default(),
@@ -499,6 +543,7 @@ impl Plugin {
             hooks: self.hook_decls(&ConfigInfo::default()),
             defines: Defines::default(),
             output_prefix: None,
+            commands: self.commands(),
         }
     }
 
@@ -1017,6 +1062,105 @@ pub mod testing {
         }
     }
 
+    /// What [`command_over_pipe`] got back: the command's exit code and the
+    /// program's output.
+    #[derive(Debug)]
+    pub struct CommandRun {
+        /// The exit code the `command` request returned.
+        pub exit_code: i32,
+        /// The program's exit status and what it wrote to stdout and stderr.
+        pub output: std::process::Output,
+    }
+
+    /// Runs one command in a plugin program as the host does: starts
+    /// `program` with `LSDOCS_PIPE` set (stdin null, stdout and stderr
+    /// captured), then sends `initialize`, `initialized`, `command` and
+    /// `shutdown`/`exit` over the pipe. Fails at once, with the program's
+    /// stderr, if it exits without connecting; times out after 60 seconds.
+    pub fn command_over_pipe(
+        mut program: std::process::Command,
+        params: CommandParams,
+    ) -> Result<CommandRun, String> {
+        use std::process::Stdio;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        runtime.block_on(async move {
+            let name = pipe::unique_name();
+            let listener =
+                pipe::Listener::bind(&name).map_err(|e| format!("cannot listen: {e}"))?;
+            let child = program
+                .env(pipe::ENV_VAR, &name)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("cannot start the program: {e}"))?;
+            // Collect the output as it comes, so a full pipe cannot stall
+            // the program.
+            let mut waited = tokio::task::spawn_blocking(move || child.wait_with_output());
+            let session = async {
+                let mut accepting = Box::pin(listener.accept());
+                // The connection, or the program's output if it exits first.
+                let connected = std::future::poll_fn(|cx| {
+                    use std::task::Poll;
+                    if let Poll::Ready(accepted) = accepting.as_mut().poll(cx) {
+                        return Poll::Ready(Ok(accepted));
+                    }
+                    if let Poll::Ready(output) = Pin::new(&mut waited).poll(cx) {
+                        return Poll::Ready(Err(output));
+                    }
+                    Poll::Pending
+                })
+                .await;
+                let transport = match connected {
+                    Ok(accepted) => {
+                        accepted.map_err(|e| format!("the program did not connect: {e}"))?
+                    }
+                    Err(Ok(Ok(output))) => {
+                        return Err(format!(
+                            "the program exited ({}) without connecting: {}",
+                            output.status,
+                            String::from_utf8_lossy(&output.stderr).trim_end()
+                        ));
+                    }
+                    Err(_) => return Err("waiting for the program failed".to_owned()),
+                };
+                let (host, connection) =
+                    lsdocs_rpc::connect(transport, Router::new(), Options::default());
+                let running = tokio::spawn(connection.run());
+                let failed = |e: lsdocs_rpc::Error| e.to_string();
+                host.request::<request::Initialize>(&InitializeParams::default())
+                    .await
+                    .map_err(failed)?;
+                host.notify::<notification::Initialized>(&InitializedParams::default())
+                    .await
+                    .map_err(failed)?;
+                let result = host
+                    .request::<request::Command>(&params)
+                    .await
+                    .map_err(failed)?;
+                host.request::<request::Shutdown>(&())
+                    .await
+                    .map_err(failed)?;
+                host.notify::<notification::Exit>(&())
+                    .await
+                    .map_err(failed)?;
+                let _ = running.await;
+                Ok::<_, String>(result.exit_code)
+            };
+            let exit_code = tokio::time::timeout(std::time::Duration::from_secs(60), session)
+                .await
+                .map_err(|_| "the command timed out".to_owned())??;
+            let output = waited
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            Ok(CommandRun { exit_code, output })
+        })
+    }
+
     /// A context for `initialize` whose events (logs, progress, notified
     /// diagnostics) are dropped.
     pub fn context(setup: &Setup) -> Context {
@@ -1333,9 +1477,19 @@ pub mod testing {
 // Serving
 // ---------------------------------------------------------------------------
 
-/// Runs `plugin` until the host is done with it, then returns an exit code.
-/// Use as the body of a plugin's `main`.
+/// The body of a plugin program's `main`: the command line every SDK
+/// plugin takes, from the process's arguments. `run-plugin` (or no
+/// arguments) serves the plugin until the host is done with it;
+/// `<command> [args...]` runs one of its commands standalone (no project,
+/// default settings); `--version` prints its version and the protocol
+/// version; `--help` lists these and its commands. See [`main_with`].
 pub fn main(plugin: Plugin) -> ExitCode {
+    main_with(plugin, std::env::args_os().skip(1).collect())
+}
+
+/// Serves `plugin` on a runtime of its own until the host is done with it,
+/// then returns an exit code.
+pub(crate) fn serve_blocking(plugin: Plugin) -> i32 {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -1343,15 +1497,15 @@ pub fn main(plugin: Plugin) -> ExitCode {
         Ok(rt) => rt,
         Err(e) => {
             eprintln!("{}: failed to start: {e}", plugin.name);
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     let name = plugin.name.clone();
     match runtime.block_on(serve(plugin)) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => 0,
         Err(e) => {
             eprintln!("{name}: {e}");
-            ExitCode::FAILURE
+            1
         }
     }
 }
@@ -1458,6 +1612,23 @@ fn router(plugin: Arc<Plugin>) -> Router {
     }
     if plugin.renderer.is_some() {
         route!(request::Render, render);
+    }
+    if !plugin.commands.is_empty() {
+        let plugin = plugin.clone();
+        let session = session.clone();
+        router = router.request::<request::Command, _, _>(move |params, _| {
+            let plugin = plugin.clone();
+            let ctx = session.get().cloned();
+            async move {
+                let ctx = ctx.ok_or_else(not_initialized)?;
+                // The handler may block on stdin or run long: off the
+                // connection's thread.
+                tokio::task::spawn_blocking(move || plugin.run_command(params, &ctx))
+                    .await
+                    .map_err(|e| RpcError::internal(format!("the command failed: {e}")))?
+                    .map_err(|e| RpcError::new(ErrorCode::INVALID_PARAMS, e))
+            }
+        });
     }
     router
 }

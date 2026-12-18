@@ -36,6 +36,7 @@
 //! `{"stash": path}` (see [`stash_write`]) or `{"bytes": [...]}`.
 
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use lsdocs_plugin_sdk::doctree::Document;
@@ -43,11 +44,11 @@ use lsdocs_plugin_sdk::hooks::{
     DocumentOutput, InspectDocument, ProjectOutput, RewriteDocument, RunProject,
 };
 use lsdocs_plugin_sdk::protocol::{
-    Builtins, CollectionParams, Data, Defines, Diagnostic, Entry, HookDecl, ParseParams,
-    ParseResult, RenderParams, RenderResult,
+    Builtins, CollectionParams, CommandSpec, Data, Defines, Diagnostic, Entry, HookDecl,
+    ParseParams, ParseResult, RenderParams, RenderResult,
 };
 pub use lsdocs_plugin_sdk::{BoxFuture, Context, Event, Plugin};
-use lsdocs_plugin_sdk::{Parser, PluginError, PluginResult, Renderer};
+use lsdocs_plugin_sdk::{CommandHandler, Parser, PluginError, PluginResult, Renderer};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 pub use serde_json::Value;
@@ -89,6 +90,19 @@ pub struct DynamicPlugin {
     pub hooks: Vec<(HookDecl, Handler)>,
     /// The node kinds, directives and roles the plugin defines.
     pub defines: Option<Defines>,
+    /// The commands, each with its name and summary and its handler
+    /// (see [`Plugin::command`](lsdocs_plugin_sdk::Plugin::command)).
+    pub commands: Vec<(CommandSpec, Arc<dyn CommandHandler>)>,
+}
+
+/// A shared command handler, as [`Plugin::command`](lsdocs_plugin_sdk::Plugin::command)
+/// takes one.
+struct SharedCommand(Arc<dyn CommandHandler>);
+
+impl CommandHandler for SharedCommand {
+    fn run(&self, args: Vec<String>, cwd: PathBuf, ctx: &Context) -> i32 {
+        self.0.run(args, cwd, ctx)
+    }
 }
 
 impl fmt::Debug for DynamicPlugin {
@@ -107,6 +121,14 @@ impl fmt::Debug for DynamicPlugin {
                 &self.hooks.iter().map(|(d, _)| &d.id).collect::<Vec<_>>(),
             )
             .field("defines", &self.defines)
+            .field(
+                "commands",
+                &self
+                    .commands
+                    .iter()
+                    .map(|(c, _)| &c.name)
+                    .collect::<Vec<_>>(),
+            )
             .finish()
     }
 }
@@ -148,6 +170,9 @@ impl DynamicPlugin {
                 writes: self.render_writes,
                 handler,
             });
+        }
+        for (spec, handler) in self.commands {
+            plugin = plugin.command(spec.name, spec.summary, SharedCommand(handler));
         }
         plugin
     }
@@ -654,12 +679,41 @@ mod tests {
         doc
     }
 
+    #[test]
+    fn commands_become_the_plugins() {
+        let handler: Arc<dyn CommandHandler> =
+            Arc::new(|args: Vec<String>, _: PathBuf, _: &Context| args.len() as i32);
+        let plugin = DynamicPlugin {
+            name: "dyn".into(),
+            version: "1".into(),
+            commands: vec![(
+                CommandSpec {
+                    name: "count".into(),
+                    summary: "Count the arguments".into(),
+                },
+                handler,
+            )],
+            ..DynamicPlugin::default()
+        }
+        .into_plugin();
+        assert_eq!(plugin.capabilities().commands.len(), 1);
+        let setup = lsdocs_plugin_sdk::testing::setup(&plugin, Default::default());
+        let ctx = lsdocs_plugin_sdk::testing::context(&setup);
+        let params = lsdocs_plugin_sdk::protocol::CommandParams {
+            name: "count".into(),
+            args: vec!["a".into(), "b".into()],
+            cwd: ".".into(),
+        };
+        assert_eq!(plugin.run_command(params, &ctx).unwrap().exit_code, 2);
+    }
+
     fn sample() -> DynamicPlugin {
         DynamicPlugin {
             name: "dyn".into(),
             version: "1.0.0".into(),
             max_concurrency: Some(1),
             config_files: Vec::new(),
+            commands: Vec::new(),
             builtins: Builtins::default(),
             render_reads: Vec::new(),
             render_writes: Vec::new(),

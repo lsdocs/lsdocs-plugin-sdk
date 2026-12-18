@@ -17,17 +17,35 @@ def shout(params, ctx):
     return doc
 
 if __name__ == "__main__":
-    plugin.serve()
+    plugin.main()
 ```
 
-Use it from `lsdocs.toml`:
+Use it from `lsdocs.toml` with the command that starts it, such as uv
+running the script (or a package's entry point, `["uv", "run", "shout"]`;
+or `["uvx", "lsdocs-shout"]` for a published one):
 
 ```toml
 [[plugins]]
 name = "shout"
-runtime = "python"
-module = "shout"
+command = ["uv", "run", "shout.py"]
 ```
+
+`plugin.main()` is the program's command line: no arguments (or
+`run-plugin`) serves the plugin, `--version` prints its version and the
+protocol's, `--help` lists its commands. A command is a command-line tool
+the plugin offers, run as `lsdocs <name> [args...]` in a project that uses
+the plugin, or as `python shout.py <name> [args...]` anywhere:
+
+```python
+@plugin.command("count", "Count the words in the files given")
+def count(args, cwd, ctx):
+    for name in args:
+        print(name, len(open(name).read().split()))
+    return 0  # the exit code
+```
+
+Its handler gets the arguments untouched, the user's working directory and
+the context, may read stdin and print to stdout, and returns the exit code.
 
 A hook declares what it reads and writes, always (`[]` for nothing): `Node`
 kinds, `Custom`, `Directive`, `Role` (`Role("py:*")` for a domain),
@@ -50,9 +68,10 @@ documents. Raise `max_concurrency` (`Plugin("x", max_concurrency=8)`) to let
 async handlers overlap.
 
 `lsdocs_plugin.testing` runs handlers in-process for unit tests
-(`collections=` and `stash=` deliver entries and set the stash), and
+(`collections=` and `stash=` deliver entries and set the stash),
 `testing.run(plugin, documents)` runs every hook, delivering collections
-between them.
+between them, and `testing.run_command(argv, name, args)` runs a command
+in a plugin program as the host does.
 `examples/transform_toc.py` is a full plugin: a Python port of the
 first-party table-of-contents transformer.
 

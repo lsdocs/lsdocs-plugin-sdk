@@ -18,7 +18,7 @@ and a :class:`Context`, and returns the result::
         return doc  # the bare document is shorthand for {"document": doc}
 
     if __name__ == "__main__":
-        plugin.serve()
+        plugin.main()
 
 A hook declares what it reads and writes, always (an empty list for
 nothing): :class:`Node` kinds, :class:`Custom` kinds, :class:`Directive`
@@ -66,10 +66,11 @@ cancellation, shutdown) is handled in Rust.
 from __future__ import annotations
 
 import enum
+import os
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import Any, NoReturn, TypeVar
 
 from . import _aio, _native
 from ._native import PROTOCOL_VERSION, Context
@@ -387,13 +388,61 @@ class Plugin:
         """The capabilities reported to the host."""
         return self._native.capabilities()
 
+    def command(self, name: str, summary: str) -> Callable[[F], F]:
+        """Declares a command, a command-line tool the plugin offers: run
+        as ``lsdocs <name> [args...]`` in a project that uses the plugin, or
+        as ``<program> <name> [args...]`` (see :meth:`main`). ``name`` is
+        lowercase letters, digits and ``-``, starting with a letter;
+        ``summary`` is one line of plain text.
+
+        The handler is ``func(args, cwd, ctx)``: the arguments after the
+        name (untouched), the user's working directory, and a
+        :class:`Context`. It returns the exit code (``None`` is 0) and may
+        read stdin and ``print()`` to stdout; an exception prints its
+        traceback and exits 1.
+        """
+
+        def register(func: F) -> F:
+            handler = _aio.adapt(func)
+
+            def run(args: list[str], cwd: str, ctx: Context) -> int:
+                try:
+                    code = handler(list(args), cwd, ctx)
+                finally:
+                    sys.stdout.flush()
+                    sys.stderr.flush()
+                return 0 if code is None else int(code)
+
+            self._native.add_command(name, summary, run)
+            return func
+
+        return register
+
     def serve(self) -> None:
         """Runs the plugin until the host is done with it.
 
         Talks to the host over stdin/stdout, or over the pipe in
-        ``LSDOCS_PIPE``. ``print()`` output goes to stderr from here on, so
-        it cannot corrupt the protocol stream.
+        ``LSDOCS_PIPE``. Over stdin/stdout, ``print()`` output goes to
+        stderr from here on, so it cannot corrupt the protocol stream; over
+        the pipe, stdout stays the user's (for commands).
         """
-        sys.stdout.flush()
-        sys.stdout = sys.stderr
+        if "LSDOCS_PIPE" not in os.environ:
+            sys.stdout.flush()
+            sys.stdout = sys.stderr
         _native.serve(self._native)
+
+    def main(self) -> NoReturn:
+        """The program's command line, over ``sys.argv[1:]``, then exits:
+        ``run-plugin`` (or no arguments) serves (see :meth:`serve`); a
+        command's name runs it standalone (no project, default settings);
+        ``--version`` prints the version and the protocol version;
+        ``--help`` lists these and the commands; anything else is a usage
+        error (exit 2).
+        """
+        args = sys.argv[1:]
+        if args in ([], ["run-plugin"]):
+            self.serve()
+            sys.exit(0)
+        code = _native.main(self._native, args)
+        sys.stdout.flush()
+        sys.exit(code if 0 <= code <= 255 else 1)

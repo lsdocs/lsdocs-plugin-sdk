@@ -8,7 +8,7 @@ The SDKs for writing lsdocs plugins:
 
 | Path | What |
 |---|---|
-| `crates/plugin-sdk` | `lsdocs-plugin-sdk`: the Rust SDK (`Parser`, `Renderer`, hooks with typed collections, `#[derive(Shape)]`, the stash, `Plugin`, `Context`, `serve()`, settings from `.config/`, testing helpers). |
+| `crates/plugin-sdk` | `lsdocs-plugin-sdk`: the Rust SDK (`Parser`, `Renderer`, hooks with typed collections, `#[derive(Shape)]`, the stash, commands, `Plugin`, `Context`, `serve()`, `main()` (the program's command line: `run-plugin`, its commands, `--version`, `--help`), settings from `.config/`, testing helpers). |
 | `crates/rpc` | `lsdocs-rpc`: msgpack-rpc envelope, framing, `Peer` / `Router` / `Connection`, transports (stdio, named pipe / unix socket), stdout protection. |
 | `crates/plugin-sdk-bindings` | `lsdocs-plugin-sdk-bindings`: value-based handlers turned into an SDK `Plugin`, shared by the bindings. |
 | `bindings/python` | `lsdocs-plugin` for Python (pyo3 extension + package `lsdocs_plugin`). |

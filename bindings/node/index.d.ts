@@ -299,6 +299,13 @@ export interface Capabilities {
   defines?: Defines
   max_concurrency?: number
   cache?: string
+  commands?: CommandSpec[]
+}
+
+/** A command the plugin offers. */
+export interface CommandSpec {
+  name: string
+  summary: string
 }
 
 /** What a hook runs on. */
@@ -554,8 +561,20 @@ export declare class Plugin {
   ): this
   /** Declares what the plugin defines: node kinds, directives and roles. */
   defines(definitions: Definitions): this
+  /**
+   * Declares a command, run as `lsdocs <name> [args...]` or
+   * `<program> <name> [args...]`; the handler returns the exit code. Throws
+   * a `TypeError` on an invalid or repeated name.
+   */
+  command(
+    name: string,
+    summary: string,
+    handler: (args: string[], cwd: string, ctx: Context) => MaybePromise<number | void>,
+  ): this
   /** Runs the plugin until the host is done with it. */
   serve(): Promise<void>
+  /** The program's command line over `process.argv.slice(2)`; sets `process.exitCode`. */
+  main(): Promise<void>
 }
 
 export declare function definePlugin(definition: PluginDefinition): Plugin

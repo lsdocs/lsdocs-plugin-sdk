@@ -1,0 +1,78 @@
+"""Plugin commands: declared, run standalone by ``main()``, and run by a
+host over a pipe with the handler's prints on stdout."""
+
+import subprocess
+import sys
+import textwrap
+
+from lsdocs_plugin import PROTOCOL_VERSION, Plugin, testing
+
+SCRIPT = textwrap.dedent(
+    """
+    from lsdocs_plugin import Plugin
+
+    plugin = Plugin("py-commands", "0.1.0")
+
+    @plugin.command("echo", "Print each argument on its own line")
+    def echo(args, cwd, ctx):
+        for arg in args:
+            print(arg)
+        return 0
+
+    @plugin.command("exit-with", "Exit with the code given")
+    def exit_with(args, cwd, ctx):
+        return int(args[0])
+
+    if __name__ == "__main__":
+        plugin.main()
+    """
+)
+
+
+def script(tmp_path):
+    path = tmp_path / "commands_plugin.py"
+    path.write_text(SCRIPT)
+    return str(path)
+
+
+def run(tmp_path, *args):
+    return subprocess.run(
+        [sys.executable, script(tmp_path), *args], capture_output=True, text=True, timeout=60
+    )
+
+
+def test_command_declared():
+    plugin = Plugin("p", "0")
+
+    @plugin.command("lint", "Check the files")
+    def lint(args, cwd, ctx):
+        return 0
+
+    assert plugin.capabilities["commands"] == [{"name": "lint", "summary": "Check the files"}]
+
+
+def test_command_runs_standalone(tmp_path):
+    out = run(tmp_path, "echo", "a", "--b")
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.splitlines() == ["a", "--b"]
+    assert run(tmp_path, "exit-with", "7").returncode == 7
+
+
+def test_command_prints_to_stdout(tmp_path):
+    result = testing.run_command([sys.executable, script(tmp_path)], "echo", ["hi"])
+    assert result.exit_code == 0, result.stderr
+    assert result.stdout.decode().splitlines() == ["hi"]
+    assert "hi" not in result.stderr.decode()
+
+
+def test_main_version(tmp_path):
+    out = run(tmp_path, "--version")
+    assert out.returncode == 0
+    assert out.stdout.strip() == f"py-commands 0.1.0 (protocol {PROTOCOL_VERSION})"
+    assert PROTOCOL_VERSION == "0.8.0"
+
+
+def test_unknown_command_is_usage_error(tmp_path):
+    out = run(tmp_path, "nope")
+    assert out.returncode == 2
+    assert "nope" in out.stderr
