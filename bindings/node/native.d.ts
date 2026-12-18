@@ -31,6 +31,11 @@ export declare class NativePlugin {
    * `InvalidArg` error) on a declaration the SDK rejects.
    */
   addHook(decl: string, handler: (arg: string) => Promise<string>): void
+  /**
+   * Adds a command; the handler's result is the exit code. Fails (as an
+   * `InvalidArg` error) on an invalid or repeated name.
+   */
+  addCommand(name: string, summary: string, handler: (arg: string) => Promise<string>): void
   /** Sets what the plugin defines: `Defines` as JSON. */
   setDefines(defines: string): void
   /** The capabilities reported to the host, as JSON. */
@@ -50,8 +55,33 @@ export declare function call(plugin: NativePlugin, method: string, params: strin
  */
 export declare function checkData(item: string): void
 
+/**
+ * Starts `argv` with `LSDOCS_PIPE` set and runs the command `name` with
+ * `args` in `cwd` over the pipe, as the host does, for tests.
+ */
+export declare function commandOverPipe(argv: Array<string>, name: string, args: Array<string>, cwd: string): Promise<CommandRun>
+
+/** What `commandOverPipe` resolves to. */
+export interface CommandRun {
+  /** The exit code the `command` request returned. */
+  exitCode: number
+  /** The program's exit status (null if a signal ended it). */
+  status?: number
+  /** What the program wrote to stdout. */
+  stdout: Buffer
+  /** What the program wrote to stderr. */
+  stderr: Buffer
+}
+
 /** The shapes of the host's collections, as JSON: `{"pages", "files"}`. */
 export declare function hostShapes(): string
+
+/**
+ * The program's command line over `args` (without the program's name):
+ * resolves to the exit code. Runs on a worker thread, so command handlers
+ * (on the JS thread) can run meanwhile.
+ */
+export declare function main(plugin: NativePlugin, args: Array<string>): Promise<number>
 
 /** The core node kinds, as the `type` strings of their nodes. */
 export declare function nodeKinds(): Array<string>

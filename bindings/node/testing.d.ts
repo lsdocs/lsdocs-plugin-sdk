@@ -65,3 +65,16 @@ export declare function run(
   documents: Document[],
   options?: Omit<CallOptions, 'collections'>,
 ): Promise<Run>
+
+/** What `runCommand` resolves to. */
+export interface CommandRun {
+  /** The exit code the `command` request returned. */
+  exitCode: number
+  /** The program's exit status (null if a signal ended it). */
+  status: number | null
+  stdout: Buffer
+  stderr: Buffer
+}
+
+/** Runs the command `name` in the plugin program `argv` as the host does, over a pipe. */
+export declare function runCommand(argv: string[], name: string, args?: string[], cwd?: string): Promise<CommandRun>

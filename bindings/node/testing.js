@@ -71,4 +71,12 @@ const render = (plugin, document, format = 'html', opts) => call(plugin, 'render
 const hookDocument = (plugin, hook, document, opts) => call(plugin, 'hook/document', { hook, document }, opts)
 const hookProject = (plugin, hook, opts) => call(plugin, 'hook/project', { hook }, opts)
 
-module.exports = { call, parse, render, hookDocument, hookProject, run }
+/**
+ * Runs the command `name` in the plugin program `argv` as the host does:
+ * starts it with `LSDOCS_PIPE` set (stdin closed, output captured) and
+ * sends `command` over the pipe after `initialize`. Resolves to
+ * `{ exitCode, status, stdout, stderr }` (Buffers).
+ */
+const runCommand = (argv, name, args = [], cwd = '.') => native.commandOverPipe(argv, name, args, cwd)
+
+module.exports = { call, parse, render, hookDocument, hookProject, run, runCommand }

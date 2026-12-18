@@ -81,3 +81,9 @@ plugin.defines({
 })
 // @ts-expect-error: not an option kind
 plugin.defines({ directives: [{ name: 'x', options: { class: 'maybe' } }] })
+
+// A command returns its exit code (or nothing, for 0).
+plugin.command('count', 'Count the arguments', (args: string[], cwd: string) => args.length + cwd.length)
+plugin.command('noop', 'Do nothing', async () => {})
+// @ts-expect-error: an exit code is a number
+plugin.command('bad', 'Return a string', () => 'no')

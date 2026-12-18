@@ -24,6 +24,8 @@ napi.workspace = true
 napi-derive.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Commands wait for their JS handlers on the worker threads of napi's runtime.
+tokio = { workspace = true, features = ["rt"] }
 
 [build-dependencies]
 napi-build.workspace = true

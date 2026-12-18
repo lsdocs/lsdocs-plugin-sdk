@@ -17,7 +17,7 @@
  *       },
  *     )
  *
- *     if (require.main === module) plugin.serve()
+ *     if (require.main === module) plugin.main()
  *
  * A hook declares what it reads and writes, always (`[]` for nothing). Its
  * handler gets `{ hook, document }` (a project hook only `{ hook }`) and a
@@ -308,6 +308,26 @@ class Plugin {
     return this
   }
 
+  /**
+   * Declares a command, a command-line tool the plugin offers: run as
+   * `lsdocs <name> [args...]` in a project that uses the plugin, or as
+   * `<program> <name> [args...]` (see `main`). `name` is lowercase letters,
+   * digits and `-`, starting with a letter; `summary` is one line. The
+   * handler gets the arguments after the name (untouched), the user's
+   * working directory and a context, may read stdin and write to stdout,
+   * and returns the exit code (or a Promise of it; undefined is 0). A
+   * thrown error is printed to stderr and exits 1.
+   */
+  command(name, summary, handler) {
+    if (typeof handler !== 'function') throw new TypeError('handler must be a function')
+    const wrapped = wrap(async (params, ctx) => {
+      const code = await handler(params.args, params.cwd, ctx)
+      return code === undefined || code === null ? 0 : code
+    })
+    checked(() => this.native.addCommand(name, summary, wrapped))
+    return this
+  }
+
   /** The capabilities reported to the host. */
   get capabilities() {
     return JSON.parse(this.native.capabilities())
@@ -315,12 +335,33 @@ class Plugin {
 
   /**
    * Runs the plugin until the host is done with it, over stdin/stdout or the
-   * pipe in `LSDOCS_PIPE`. From here on, writes to stdout (including
-   * `console.log`) go to stderr so they cannot corrupt the protocol stream.
+   * pipe in `LSDOCS_PIPE`. Over stdin/stdout, writes to stdout (including
+   * `console.log`) go to stderr from here on so they cannot corrupt the
+   * protocol stream; over the pipe, stdout stays the user's (for commands).
    */
   serve() {
-    process.stdout.write = process.stderr.write.bind(process.stderr)
+    if (process.env.LSDOCS_PIPE === undefined) {
+      process.stdout.write = process.stderr.write.bind(process.stderr)
+    }
     return native.serve(this.native)
+  }
+
+  /**
+   * The program's command line, over `process.argv.slice(2)`: `run-plugin`
+   * (or no arguments) serves (see `serve`); a command's name runs it
+   * standalone (no project, default settings); `--version` prints the
+   * version and the protocol version; `--help` lists these and the
+   * commands; anything else is a usage error (exit 2). Sets
+   * `process.exitCode`; the returned Promise resolves when it is done.
+   */
+  async main() {
+    const args = process.argv.slice(2)
+    if (args.length === 0 || (args.length === 1 && args[0] === 'run-plugin')) {
+      await this.serve()
+      return
+    }
+    const code = await native.main(this.native, args)
+    process.exitCode = code >= 0 && code <= 255 ? code : 1
   }
 }
 
