@@ -18,7 +18,7 @@
 //!   return doc -- shorthand for { document = doc }
 //! end)
 //!
-//! plugin:serve()
+//! plugin:serve() -- or os.exit(plugin:main()): the program's command line
 //! ```
 //!
 //! A plugin is a [`DynamicPlugin`] whose handlers are Lua functions; the
@@ -35,18 +35,23 @@
 //! through a thread-local that `serve()` and `call()` set: they run the
 //! protocol on a single-threaded runtime on their own thread, where every
 //! handler then runs, one at a time. The events a handler sends
-//! (`ctx:log`, ...) are queued and sent once it returns.
+//! (`ctx:log`, ...) are queued and sent once it returns. The SDK runs a
+//! served command on a worker thread, so a command's handler is handed
+//! back to the runtime on the Lua state's thread (see [`LuaCommand`]).
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use lsdocs_plugin_sdk::protocol::{
-    Builtins, ConfigInfo, Data, Defines, Diagnostic, DiagnosticsParams, FileContent,
+    Builtins, CommandSpec, ConfigInfo, Data, Defines, Diagnostic, DiagnosticsParams, FileContent,
     HookDocumentParams, HookProjectParams, InitializeParams, LogLevel, LogParams, PROTOCOL_VERSION,
     ParseParams, ProgressParams, ProjectInfo, RenderParams, SiteInfo,
 };
-use lsdocs_plugin_sdk::{BoxFuture, Context, Event, EventSink, Kind, Plugin, Priority, Setup};
+use lsdocs_plugin_sdk::{
+    BoxFuture, CommandHandler, Context, Event, EventSink, Kind, Plugin, Priority, Setup,
+};
 use lsdocs_plugin_sdk_bindings::{DynamicPlugin, Handler, Value as Json};
 use mlua::{
     Error, Function, Lua, LuaSerdeExt, MultiValue, Result, Table, UserData, UserDataFields,
@@ -231,6 +236,43 @@ fn lua_handler(lua: &Lua, func: Function) -> Result<Handler> {
     ))
 }
 
+/// A command whose handler is a Lua function, wrapped as a [`Handler`]
+/// taking `{ args, cwd }` and returning the exit code. Standalone, the
+/// command runs on the Lua state's thread and calls it directly; served,
+/// the SDK runs it on a worker thread, so it is spawned onto the runtime
+/// (single-threaded, on the Lua state's thread) and waited for.
+struct LuaCommand(Handler);
+
+impl CommandHandler for LuaCommand {
+    fn run(&self, args: Vec<String>, cwd: PathBuf, ctx: &Context) -> i32 {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            eprintln!("lsdocs_plugin: a command ran outside a runtime");
+            return 1;
+        };
+        let params = serde_json::json!({ "args": args, "cwd": cwd.to_string_lossy() });
+        let call = (self.0)(params, ctx.clone());
+        let result = if current_state().is_ok() {
+            handle.block_on(call)
+        } else {
+            handle
+                .block_on(handle.spawn(call))
+                .unwrap_or_else(|e| Err(format!("the command failed: {e}")))
+        };
+        match result {
+            Ok(Json::Null) => 0,
+            Ok(Json::Number(n)) => n.as_i64().and_then(|n| i32::try_from(n).ok()).unwrap_or(1),
+            Ok(other) => {
+                eprintln!("lsdocs_plugin: a command returned {other}, not an exit code");
+                1
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                1
+            }
+        }
+    }
+}
+
 /// Events a handler sent, to send once it returns.
 type Events = Arc<Mutex<Vec<Event>>>;
 
@@ -346,10 +388,49 @@ impl UserData for LuaPlugin {
             this.inner.defines = Some(defines);
             Ok(())
         });
+        // `plugin:command(name, summary, function(args, cwd, ctx) return code
+        // end)`: declares a command; nil is exit code 0.
+        methods.add_method_mut(
+            "command",
+            |lua, this, (name, summary, func): (String, String, Function)| {
+                if !lsdocs_plugin_sdk::protocol::valid_command_name(&name) {
+                    return Err(Error::runtime(format!(
+                        "the command name `{name}` is not valid (lowercase letters, digits \
+                         and `-`, starting with a letter)"
+                    )));
+                }
+                if this.inner.commands.iter().any(|(c, _)| c.name == name) {
+                    return Err(Error::runtime(format!("two commands are named `{name}`")));
+                }
+                let call = lua.create_function(move |_, (params, ctx): (Table, Value)| {
+                    let args: Value = params.get("args")?;
+                    let cwd: String = params.get("cwd")?;
+                    func.call::<Value>((args, cwd, ctx))
+                })?;
+                this.inner.commands.push((
+                    CommandSpec { name, summary },
+                    Arc::new(LuaCommand(lua_handler(lua, call)?)),
+                ));
+                Ok(())
+            },
+        );
         methods.add_method("capabilities", |lua, this, ()| {
             let caps = this.inner.clone().into_plugin().capabilities();
             let caps = serde_json::to_value(caps).map_err(Error::external)?;
             to_lua(lua, &caps)
+        });
+        // `plugin:main()`: the program's command line over the global `arg`
+        // (arg[1..n]); returns the exit code, for `os.exit(plugin:main())`.
+        methods.add_method("main", |lua, this, ()| {
+            let mut args = Vec::new();
+            if let Ok(arg) = lua.globals().get::<Table>("arg") {
+                for value in arg.sequence_values::<String>() {
+                    args.push(value?.into());
+                }
+            }
+            let plugin = this.inner.clone().into_plugin();
+            let code = with_state(lua, || lsdocs_plugin_sdk::main_code(plugin, args));
+            Ok(code)
         });
         methods.add_method("serve", |lua, this, ()| {
             let plugin = this.inner.clone().into_plugin();

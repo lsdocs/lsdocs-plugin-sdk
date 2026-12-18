@@ -788,4 +788,19 @@ function tests.defines_are_declared_per_session()
   }, "defines")
 end
 
+function tests.commands_are_declared()
+  local plugin = lsdocs.plugin("p")
+  plugin:command("lint", "Check the files", function()
+    return 0
+  end)
+  same(
+    plugin:capabilities().commands,
+    { { name = "lint", summary = "Check the files" } },
+    "commands"
+  )
+  raises(function()
+    plugin:command("Bad", "x", function() end)
+  end, "is not valid")
+end
+
 return tests

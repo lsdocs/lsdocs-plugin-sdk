@@ -1075,7 +1075,8 @@ pub mod testing {
     /// Runs one command in a plugin program as the host does: starts
     /// `program` with `LSDOCS_PIPE` set (stdin null, stdout and stderr
     /// captured), then sends `initialize`, `initialized`, `command` and
-    /// `shutdown`/`exit` over the pipe. Times out after 60 seconds.
+    /// `shutdown`/`exit` over the pipe. Fails at once, with the program's
+    /// stderr, if it exits without connecting; times out after 60 seconds.
     pub fn command_over_pipe(
         mut program: std::process::Command,
         params: CommandParams,
@@ -1098,12 +1099,34 @@ pub mod testing {
                 .map_err(|e| format!("cannot start the program: {e}"))?;
             // Collect the output as it comes, so a full pipe cannot stall
             // the program.
-            let waiter = std::thread::spawn(move || child.wait_with_output());
+            let mut waited = tokio::task::spawn_blocking(move || child.wait_with_output());
             let session = async {
-                let transport = listener
-                    .accept()
-                    .await
-                    .map_err(|e| format!("the program did not connect: {e}"))?;
+                let mut accepting = Box::pin(listener.accept());
+                // The connection, or the program's output if it exits first.
+                let connected = std::future::poll_fn(|cx| {
+                    use std::task::Poll;
+                    if let Poll::Ready(accepted) = accepting.as_mut().poll(cx) {
+                        return Poll::Ready(Ok(accepted));
+                    }
+                    if let Poll::Ready(output) = Pin::new(&mut waited).poll(cx) {
+                        return Poll::Ready(Err(output));
+                    }
+                    Poll::Pending
+                })
+                .await;
+                let transport = match connected {
+                    Ok(accepted) => {
+                        accepted.map_err(|e| format!("the program did not connect: {e}"))?
+                    }
+                    Err(Ok(Ok(output))) => {
+                        return Err(format!(
+                            "the program exited ({}) without connecting: {}",
+                            output.status,
+                            String::from_utf8_lossy(&output.stderr).trim_end()
+                        ));
+                    }
+                    Err(_) => return Err("waiting for the program failed".to_owned()),
+                };
                 let (host, connection) =
                     lsdocs_rpc::connect(transport, Router::new(), Options::default());
                 let running = tokio::spawn(connection.run());
@@ -1130,10 +1153,9 @@ pub mod testing {
             let exit_code = tokio::time::timeout(std::time::Duration::from_secs(60), session)
                 .await
                 .map_err(|_| "the command timed out".to_owned())??;
-            let output = tokio::task::spawn_blocking(move || waiter.join())
+            let output = waited
                 .await
                 .map_err(|e| e.to_string())?
-                .map_err(|_| "waiting for the program failed".to_owned())?
                 .map_err(|e| e.to_string())?;
             Ok(CommandRun { exit_code, output })
         })

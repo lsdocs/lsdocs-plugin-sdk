@@ -102,3 +102,23 @@ fn served_command_writes_to_stdout() {
     assert!(run.output.status.success());
     assert_eq!(stdout(&run.output), "hi\n");
 }
+
+#[test]
+fn a_program_that_never_connects_fails_fast() {
+    use lsdocs_plugin_sdk::protocol::CommandParams;
+    let started = std::time::Instant::now();
+    // `--version` prints and exits without connecting.
+    let mut program = Command::new(example());
+    program.arg("--version");
+    let err = lsdocs_plugin_sdk::testing::command_over_pipe(
+        program,
+        CommandParams {
+            name: "echo".into(),
+            args: vec![],
+            cwd: ".".into(),
+        },
+    )
+    .unwrap_err();
+    assert!(err.contains("without connecting"), "{err}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
+}
