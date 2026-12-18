@@ -235,9 +235,9 @@ export interface PluginDefinition {
   parse?: {
     extensions: string[]
     /** The directives the format builds in, shaped like `DirectiveSyntax`. */
-    directives?: Array<{ name: string; [key: string]: unknown }>
+    directives?: DirectiveDeclaration[]
     /** The roles the format builds in, shaped like `RoleSyntax`. */
-    roles?: Array<{ name: string; [key: string]: unknown }>
+    roles?: RoleDeclaration[]
     handler: Handler<ParseParams, ParseResult | Document>
   }
   render?: {
@@ -496,14 +496,36 @@ export type DocumentHookResult<W extends readonly Data[]> = Rewrites<W> extends 
   ? Document | RewriteResult | null | undefined | void
   : InspectResult | null | undefined | void
 
+/** What a directive option takes: the bare kind, or the kind with a description. */
+export type OptionDeclaration =
+  | OptionKind
+  | { kind: OptionKind; /** What it does, in Markdown (editors show it). */ description?: string }
+/** `"flag"` (no value), `"value"` (may be empty) or `"required"` (a value). */
+export type OptionKind = 'flag' | 'value' | 'required'
+/** A directive, shaped like the protocol's `DirectiveSyntax`. */
+export interface DirectiveDeclaration {
+  name: string
+  /** What it does, in Markdown: shown in editors' completion menus and on hover. */
+  description?: string
+  options?: Record<string, OptionDeclaration>
+  [key: string]: unknown
+}
+/** A role, shaped like the protocol's `RoleSyntax`. */
+export interface RoleDeclaration {
+  name: string
+  /** What it does, in Markdown: shown in editors' completion menus and on hover. */
+  description?: string
+  [key: string]: unknown
+}
+
 /** What the declaration of a definition (a directive or a role) holds. */
 export interface Definitions {
   /** `"custom:<kind>"`, or `{ name, override }` to replace another plugin's definition. */
   nodes?: Array<string | { name: string; override?: boolean }>
   /** Block directives: `{ name, required_arguments, ..., override }`, shaped like `DirectiveSyntax`. */
-  directives?: Array<{ name: string; override?: boolean; [key: string]: unknown }>
+  directives?: Array<DirectiveDeclaration & { override?: boolean }>
   /** Inline roles: `{ name, override }`, shaped like `RoleSyntax`. */
-  roles?: Array<{ name: string; override?: boolean; [key: string]: unknown }>
+  roles?: Array<RoleDeclaration & { override?: boolean }>
 }
 /** What the plugin defines, as reported to the host. */
 export interface Defines {

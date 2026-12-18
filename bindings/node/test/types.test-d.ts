@@ -67,3 +67,17 @@ plugin.hook({ id: 'h', scope: Scope.PROJECT, stage: Stage.INDEX, reads: [count, 
   const path: string = ctx.entries(PAGES)[0].value.path
   return { diagnostics: [{ severity: 'info', message: `${n} ${s} ${path}` }] }
 })
+
+// Declarations take descriptions; an option is a kind or `{ kind, description }`.
+plugin.defines({
+  directives: [
+    {
+      name: 'aside',
+      description: 'A side note.',
+      options: { class: 'value', hidden: { kind: 'flag', description: 'Leave it out.' } },
+    },
+  ],
+  roles: [{ name: 'kbd', description: 'A key.' }],
+})
+// @ts-expect-error: not an option kind
+plugin.defines({ directives: [{ name: 'x', options: { class: 'maybe' } }] })
