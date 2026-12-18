@@ -1,7 +1,7 @@
 'use strict'
 
 // The JS port of transform-toc produces the same site as the Rust one, over
-// stdio, a pipe, and `runtime = "node"`. Needs the `lsdocs` binary: set
+// stdio, a pipe, and with `run-plugin`. Needs the `lsdocs` binary: set
 // LSDOCS_BIN (`nur test ports` does).
 
 const test = require('node:test')
@@ -113,11 +113,9 @@ test('JS port matches the Rust transformer', { skip: !LSDOCS && 'LSDOCS_BIN is n
       assertSame(js, rust, `over ${transport}`)
     }
 
-    // `runtime = "node"` runs `node <entry>`; LSDOCS_NODE picks this Node.js.
-    const runtime = build(tmp, 'js-runtime', `runtime = "node"\nentry = ${tomlStr(PORT)}`, {
-      LSDOCS_NODE: process.execPath,
-    })
-    assertSame(runtime, rust, 'with runtime = "node"')
+    // `plugin.main()` serves on `run-plugin`, as a plugin's executable is configured.
+    const runPlugin = build(tmp, 'js-run-plugin', `command = [${tomlStr(process.execPath)}, ${tomlStr(PORT)}, 'run-plugin']`)
+    assertSame(runPlugin, rust, 'with run-plugin')
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }

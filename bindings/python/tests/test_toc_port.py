@@ -105,15 +105,14 @@ def test_python_port_matches_rust(tmp_path):
         for name in rust:
             assert python[name] == rust[name], f"{name} differs over {transport}"
 
-    # `runtime = "python"` runs `python -m <module>`; LSDOCS_PYTHON picks
-    # this interpreter and PYTHONPATH makes the example importable.
-    module = build(
+    # `plugin.main()` serves on `run-plugin`, as a plugin's executable is
+    # configured.
+    run_plugin = build(
         tmp_path,
-        "python-module",
-        'runtime = "python"\nmodule = "transform_toc"',
-        env={"LSDOCS_PYTHON": sys.executable, "PYTHONPATH": str(PORT.parent)},
+        "python-run-plugin",
+        f"command = [{toml_str(sys.executable)}, {toml_str(PORT)}, 'run-plugin']",
     )
-    assert module == rust
+    assert run_plugin == rust
 
 
 ASYNC_PLUGIN = '''
