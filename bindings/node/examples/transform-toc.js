@@ -141,5 +141,5 @@ plugin.hook(
 module.exports = plugin
 
 if (require.main === module) {
-  plugin.serve()
+  plugin.main()
 }

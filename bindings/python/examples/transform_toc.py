@@ -123,4 +123,4 @@ def toc(params: dict[str, Any], ctx: Context) -> Node:
 
 
 if __name__ == "__main__":
-    plugin.serve()
+    plugin.main()
