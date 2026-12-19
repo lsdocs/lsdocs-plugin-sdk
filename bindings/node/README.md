@@ -1,6 +1,6 @@
 # @lsdocs/plugin
 
-Write [lsdocs](../../../ROADMAP.md) plugins in JavaScript or TypeScript.
+Write [lsdocs](https://lsdocs.github.io) plugins in JavaScript or TypeScript.
 
 ```js
 const { definePlugin, Node, Scope, Stage } = require('@lsdocs/plugin')
@@ -36,13 +36,20 @@ the plugin offers, run as `lsdocs <name> [args...]` in a project that uses
 the plugin, or as `node shout.js <name> [args...]` anywhere:
 
 ```js
+const fs = require('node:fs')
+const path = require('node:path')
+
 plugin.command('count', 'Count the words in the files given', (args, cwd, ctx) => {
-  for (const name of args) console.log(name, fs.readFileSync(name, 'utf8').split(/\s+/).length)
+  for (const name of args) {
+    console.log(name, fs.readFileSync(path.resolve(cwd, name), 'utf8').split(/\s+/).length)
+  }
   return 0 // the exit code
 })
 ```
 
-Its handler gets the arguments untouched, the user's working directory and
+Its handler gets the arguments untouched, the user's working directory
+(resolve paths against it: under lsdocs the plugin runs in the project's
+directory) and
 the context, may read stdin and write to stdout, and returns the exit code.
 
 A hook declares what it reads and writes, always (`[]` for nothing): `Node`

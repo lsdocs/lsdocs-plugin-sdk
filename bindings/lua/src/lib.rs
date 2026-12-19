@@ -430,7 +430,9 @@ impl UserData for LuaPlugin {
             }
             let plugin = this.inner.clone().into_plugin();
             let code = with_state(lua, || lsdocs_plugin_sdk::main_code(plugin, args));
-            Ok(code)
+            // An exit status holds 0..=255; anything else would wrap (256 is
+            // 0, a success, on Unix), so it fails as the other bindings do.
+            Ok(if (0..=255).contains(&code) { code } else { 1 })
         });
         methods.add_method("serve", |lua, this, ()| {
             let plugin = this.inner.clone().into_plugin();

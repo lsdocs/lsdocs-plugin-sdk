@@ -67,7 +67,9 @@ from __future__ import annotations
 
 import enum
 import os
+import signal
 import sys
+import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, NoReturn, TypeVar
@@ -429,6 +431,12 @@ class Plugin:
         if "LSDOCS_PIPE" not in os.environ:
             sys.stdout.flush()
             sys.stdout = sys.stderr
+        # Handlers run on worker threads while the main thread waits in native
+        # code, where Python's SIGINT handler (it only sets a flag for the
+        # main thread) never runs; so Ctrl+C ends the process, as the host
+        # leaves it to the plugin.
+        if threading.current_thread() is threading.main_thread():
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
         _native.serve(self._native)
 
     def main(self) -> NoReturn:

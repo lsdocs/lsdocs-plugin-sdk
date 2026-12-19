@@ -1,6 +1,6 @@
 # lsdocs-plugin
 
-Write [lsdocs](../../../ROADMAP.md) plugins in Python.
+Write [lsdocs](https://lsdocs.github.io) plugins in Python.
 
 ```python
 from lsdocs_plugin import Node, Plugin, Scope, Stage
@@ -37,14 +37,19 @@ the plugin offers, run as `lsdocs <name> [args...]` in a project that uses
 the plugin, or as `python shout.py <name> [args...]` anywhere:
 
 ```python
+import os
+
 @plugin.command("count", "Count the words in the files given")
 def count(args, cwd, ctx):
     for name in args:
-        print(name, len(open(name).read().split()))
+        with open(os.path.join(cwd, name)) as f:
+            print(name, len(f.read().split()))
     return 0  # the exit code
 ```
 
-Its handler gets the arguments untouched, the user's working directory and
+Its handler gets the arguments untouched, the user's working directory
+(resolve paths against it: under lsdocs the plugin runs in the project's
+directory) and
 the context, may read stdin and print to stdout, and returns the exit code.
 
 A hook declares what it reads and writes, always (`[]` for nothing): `Node`
