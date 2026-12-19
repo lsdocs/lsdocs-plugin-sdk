@@ -2,9 +2,9 @@
 # Rust itself comes from rustup, as rust-toolchain.toml says.
 [tools]
 "cargo:nur" = "0.32.0"
-uv = "0.13.12"
+uv = "0.14.0"
 # Lua format and lint (bindings/lua): `nur fmt lua`, `nur lint lua`.
-stylua = "2.6.0"
+stylua = "2.7.0"
 "aqua:Kampfkarren/selene" = "0.33.0"
 
 [settings]
