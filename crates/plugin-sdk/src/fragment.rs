@@ -11,7 +11,7 @@
 //! [`Context::host_parse`]: crate::Context::host_parse
 
 use lsdocs_protocol::doctree::{Heading, Node, Span};
-use lsdocs_protocol::{Fragment, FragmentContext, Origin, ParseParams, ParseResult};
+use lsdocs_protocol::{Fragment, FragmentContext, Origin, OriginSpan, ParseParams, ParseResult};
 
 /// Makes a parser's `result` for `params` what a fragment request asks
 /// for. Without a fragment or origin, returns it unchanged.
@@ -20,7 +20,7 @@ use lsdocs_protocol::{Fragment, FragmentContext, Origin, ParseParams, ParseResul
 ///   paragraph's children. (Anything else is left as blocks.)
 /// - With an `origin`, diagnostics about the text (whose `source` is the
 ///   request's `source`, or none) name `origin.source`, and their spans are
-///   shifted by `origin.offset` (their fixes' edits too), or mapped through `origin.lines` (their fixes dropped). Node spans stay relative to the text.
+///   shifted by `origin.offset` (their fixes' edits too), or mapped through `origin.spans` (their fixes dropped). Node spans stay relative to the text.
 pub fn finish(params: &ParseParams, mut result: ParseResult) -> ParseResult {
     if let Some(Fragment {
         context: FragmentContext::Inline,
@@ -40,7 +40,7 @@ fn apply_origin(source: &str, text: &str, origin: &Origin, result: &mut ParseRes
     for d in &mut result.diagnostics {
         if d.source.as_deref().is_none_or(|s| s == source) {
             d.source = Some(origin.source.clone());
-            if origin.lines.is_empty() {
+            if origin.spans.is_empty() {
                 d.span = d.span.map(|s| shift(s, origin.offset));
                 for edit in d.fixes.iter_mut().flat_map(|f| &mut f.edits) {
                     edit.span = shift(edit.span, origin.offset);
@@ -49,8 +49,8 @@ fn apply_origin(source: &str, text: &str, origin: &Origin, result: &mut ParseRes
                 // Edits would need the stripped markers back: dropped.
                 d.fixes.clear();
                 d.span = d.span.and_then(|s| {
-                    let start = map_offset(text, &origin.lines, s.start)?;
-                    let end = map_offset(text, &origin.lines, s.end)?;
+                    let start = map_offset(text, &origin.spans, s.start, false)?;
+                    let end = map_offset(text, &origin.spans, s.end, true)?;
                     Some(Span::new(start, end.max(start)))
                 });
             }
@@ -59,39 +59,44 @@ fn apply_origin(source: &str, text: &str, origin: &Origin, result: &mut ParseRes
 }
 
 /// Maps byte offset `at` of fragment `text` into its source through
-/// `lines`, the source offset where each line of the text starts (see
-/// [`Origin::lines`]). An offset past the last mapped line, with only
-/// whitespace after that line, maps to the end of that line's text.
-/// `None` if `at` is past the text, or on a line `lines` doesn't cover.
-pub fn map_offset(text: &str, lines: &[u32], at: u32) -> Option<u32> {
-    let at = usize::try_from(at).ok()?;
-    if at > text.len() || lines.is_empty() {
+/// `spans` (see [`Origin::spans`]); `end` says whether `at` ends a span
+/// rather than starting one. A start maps through the pair whose `text`
+/// holds it (`text.start <= at < text.end`), an end through the pair it
+/// ends in (`text.start < at <= text.end`): by its distance from
+/// `text.start` where the pair's two spans have the same length, else to
+/// `source.start` (a start) or `source.end` (an end; an empty span at a
+/// pair's start maps to its `source.start`). An end past the last
+/// pair, with only whitespace in `text` after it, maps to that pair's
+/// `source.end`. `None` otherwise.
+pub fn map_offset(text: &str, spans: &[OriginSpan], at: u32, end: bool) -> Option<u32> {
+    let holds = |p: &&OriginSpan| {
+        if end {
+            p.text.start < at && at <= p.text.end
+        } else {
+            p.text.start <= at && at < p.text.end
+        }
+    };
+    // An end that ends no pair may be an empty span at a pair's start.
+    let pair = spans
+        .iter()
+        .find(holds)
+        .or_else(|| spans.iter().find(|p| end && p.text.start == at));
+    if let Some(pair) = pair {
+        let same = pair.text.end - pair.text.start == pair.source.end - pair.source.start;
+        return Some(if same {
+            pair.source.start + (at - pair.text.start)
+        } else if end && at == pair.text.end {
+            pair.source.end
+        } else {
+            pair.source.start
+        });
+    }
+    let last = spans.last()?;
+    if !end || at < last.text.end || usize::try_from(at).ok()? > text.len() {
         return None;
     }
-    let mut start = 0;
-    for (i, line) in text.split('\n').enumerate() {
-        let end = start + line.len();
-        if at <= end {
-            if let Some(&base) = lines.get(i) {
-                return base.checked_add(u32::try_from(at - start).ok()?);
-            }
-            break;
-        }
-        start = end + 1;
-    }
-    // Past the mapped lines: only trailing blank text may sit there.
-    let last = lines.len() - 1;
-    let (last_start, last_line) = text
-        .split('\n')
-        .scan(0, |pos, line| {
-            let at = *pos;
-            *pos += line.len() + 1;
-            Some((at, line))
-        })
-        .nth(last)?;
-    let rest = text.get(last_start + last_line.len()..)?;
-    rest.trim().is_empty().then_some(())?;
-    lines[last].checked_add(u32::try_from(last_line.len()).ok()?)
+    let rest = text.get(usize::try_from(last.text.end).ok()?..)?;
+    rest.trim().is_empty().then_some(last.source.end)
 }
 
 /// Adds `offset` to every span in `nodes`, recursively: for nodes parsed
@@ -174,7 +179,7 @@ mod tests {
 
     use super::*;
     use lsdocs_protocol::doctree::{Document, Emphasis, Paragraph, text};
-    use lsdocs_protocol::{Diagnostic, Severity};
+    use lsdocs_protocol::{Diagnostic, OriginSpan, Severity};
 
     fn paragraph(span: (u32, u32), children: Vec<Node>) -> Node {
         Paragraph {
@@ -227,47 +232,80 @@ mod tests {
         }
     }
 
-    #[test]
-    fn line_map_moves_spans() {
-        let mut d = warning(Some("page.md"), Some((4, 5)));
-        d.fixes = vec![lsdocs_protocol::Fix::default()];
-        let mut p = params(None, Some(("/src/m.py", 0)));
-        p.text = "ab\ncd\n".into();
-        if let Some(origin) = &mut p.origin {
-            origin.lines = vec![100, 200];
-        }
-        let done = finish(&p, result(vec![], vec![d]));
-        assert_eq!(done.diagnostics[0].span, Some(Span::new(201, 202)));
-        assert_eq!(done.diagnostics[0].source.as_deref(), Some("/src/m.py"));
-        assert!(done.diagnostics[0].fixes.is_empty());
+    /// A text span and the source span it maps to.
+    type Pair = ((u32, u32), (u32, u32));
+
+    fn pairs(pairs: &[Pair]) -> Vec<OriginSpan> {
+        pairs
+            .iter()
+            .map(|&((ts, te), (ss, se))| OriginSpan {
+                text: Span::new(ts, te),
+                source: Span::new(ss, se),
+            })
+            .collect()
+    }
+
+    /// A 5-byte token standing for the 12 bytes of `{@link Foo}`.
+    fn token_spans() -> Vec<OriginSpan> {
+        pairs(&[((0, 3), (10, 13)), ((3, 8), (13, 25)), ((8, 10), (25, 27))])
     }
 
     #[test]
-    fn span_crossing_lines_maps_both_ends() {
-        let lines = [100, 200];
-        assert_eq!(map_offset("ab\ncd\n", &lines, 1), Some(101));
-        assert_eq!(map_offset("ab\ncd\n", &lines, 4), Some(201));
+    fn maps_through_equal_spans() {
+        let spans = pairs(&[((0, 4), (100, 104)), ((5, 9), (200, 204))]);
+        assert_eq!(map_offset("abcd\nefgh", &spans, 6, false), Some(201));
+        assert_eq!(map_offset("abcd\nefgh", &spans, 9, true), Some(204));
     }
 
     #[test]
-    fn span_at_text_end_maps() {
-        assert_eq!(map_offset("ab", &[7], 2), Some(9));
-        assert_eq!(map_offset("ab\n", &[7], 3), Some(9));
-        assert_eq!(map_offset("ab", &[7], 3), None);
-        assert_eq!(map_offset("ab\ncd", &[7], 4), None, "line 1 has no entry");
+    fn token_maps_to_the_whole_construct() {
+        let spans = token_spans();
+        assert_eq!(map_offset("abcTOKENxy", &spans, 4, false), Some(13));
+        assert_eq!(map_offset("abcTOKENxy", &spans, 8, true), Some(25));
+        assert_eq!(map_offset("abcTOKENxy", &spans, 9, false), Some(26));
+    }
+
+    #[test]
+    fn offset_in_no_span_is_unmapped() {
+        let spans = pairs(&[((0, 2), (0, 2)), ((4, 6), (10, 12))]);
+        assert_eq!(map_offset("ab\n\ncd", &spans, 3, false), None);
+    }
+
+    #[test]
+    fn trailing_whitespace_maps_to_the_last_end() {
+        let spans = pairs(&[((0, 2), (50, 52))]);
+        assert_eq!(map_offset("ab\n  ", &spans, 5, true), Some(52));
+        assert_eq!(map_offset("ab\n x", &spans, 5, true), None);
+    }
+
+    #[test]
+    fn empty_span_at_the_start_maps() {
+        let spans = pairs(&[((0, 2), (40, 42))]);
+        assert_eq!(map_offset("ab", &spans, 0, false), Some(40));
+        assert_eq!(map_offset("ab", &spans, 0, true), Some(40));
     }
 
     #[test]
     fn crlf_source_lines_map() {
         // The source is "ab\r\ncd"; the extractor dropped the `\r`.
-        assert_eq!(map_offset("ab\ncd", &[0, 4], 3), Some(4));
-        assert_eq!(map_offset("ab\ncd", &[0, 4], 5), Some(6));
+        let spans = pairs(&[((0, 2), (0, 2)), ((3, 5), (4, 6))]);
+        assert_eq!(map_offset("ab\ncd", &spans, 3, false), Some(4));
+        assert_eq!(map_offset("ab\ncd", &spans, 5, true), Some(6));
     }
 
     #[test]
-    fn multibyte_lines_map() {
-        assert_eq!(map_offset("\u{e9}x\ny", &[10, 20], 2), Some(12));
-        assert_eq!(map_offset("\u{e9}x\ny", &[10, 20], 3), Some(13));
+    fn finish_maps_a_diagnostic_on_a_token() {
+        let mut d = warning(Some("page.md"), Some((4, 8)));
+        d.fixes = vec![lsdocs_protocol::Fix::default()];
+        let mut p = params(None, Some(("/src/m.ts", 0)));
+        p.text = "abcTOKENxy".into();
+        if let Some(origin) = &mut p.origin {
+            origin.spans = token_spans();
+        }
+        let done = finish(&p, result(vec![], vec![d]));
+        assert_eq!(done.diagnostics[0].span, Some(Span::new(13, 25)));
+        assert_eq!(done.diagnostics[0].source.as_deref(), Some("/src/m.ts"));
+        assert!(done.diagnostics[0].fixes.is_empty());
     }
 
     #[test]

@@ -256,7 +256,11 @@ pub struct Plugin {
     settings: Option<SettingsFn>,
     output_prefix: Option<PrefixFn>,
     commands: Vec<command::Registered>,
+    on_shutdown: Option<ShutdownFn>,
 }
+
+/// Runs when the host sends `shutdown`.
+type ShutdownFn = Box<dyn Fn(&Context) + Send + Sync>;
 
 /// Computes a plugin's cache key from its session's setup.
 type CacheKey = Box<dyn Fn(&Setup) -> Option<String> + Send + Sync>;
@@ -323,6 +327,7 @@ impl Plugin {
             settings: None,
             output_prefix: None,
             commands: Vec::new(),
+            on_shutdown: None,
         }
     }
 
@@ -388,6 +393,22 @@ impl Plugin {
     {
         self.hooks.push(Registered::dynamic(decl, handler));
         self
+    }
+
+    /// Runs `f` when the host sends `shutdown`, before the plugin answers
+    /// it: to stop work the plugin started on its own (child processes, a
+    /// thread). The host does not send `shutdown` to a builtin it runs in
+    /// its own process.
+    pub fn on_shutdown(mut self, f: impl Fn(&Context) + Send + Sync + 'static) -> Self {
+        self.on_shutdown = Some(Box::new(f));
+        self
+    }
+
+    /// Runs the [`Plugin::on_shutdown`] callback, if there is one.
+    pub fn shutdown(&self, ctx: &Context) {
+        if let Some(f) = &self.on_shutdown {
+            f(ctx);
+        }
     }
 
     /// Declares the node kinds, directives and roles the plugin defines
@@ -1581,7 +1602,16 @@ fn router(plugin: Arc<Plugin>) -> Router {
                 }
             }
         })
-        .request::<request::Shutdown, _, _>(|(), _| async { Ok(()) })
+        .request::<request::Shutdown, _, _>({
+            let session = session.clone();
+            let plugin = plugin.clone();
+            move |(), _| {
+                if let Some(ctx) = session.get() {
+                    plugin.shutdown(ctx);
+                }
+                async { Ok(()) }
+            }
+        })
         .notification::<notification::Exit, _>(|(), peer| peer.close());
 
     // Each phase handler: look up the session, then call the plugin.
@@ -1810,6 +1840,31 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.message(), "this plugin has no renderer");
+    }
+
+    #[tokio::test]
+    async fn shutdown_runs_the_callback_before_answering() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&ran);
+        let plugin = plugin().on_shutdown(move |_ctx| flag.store(true, Ordering::SeqCst));
+        let (host_side, plugin_side) = transport::memory();
+        let server = tokio::spawn(serve_on(plugin, plugin_side));
+        let (host, connection) = lsdocs_rpc::connect(host_side, Router::new(), Options::default());
+        let client = tokio::spawn(connection.run());
+        host.request::<request::Initialize>(&init_params().params)
+            .await
+            .unwrap();
+        host.notify::<notification::Initialized>(&InitializedParams::default())
+            .await
+            .unwrap();
+        assert!(!ran.load(Ordering::SeqCst));
+        host.request::<request::Shutdown>(&()).await.unwrap();
+        assert!(ran.load(Ordering::SeqCst));
+        host.notify::<notification::Exit>(&()).await.unwrap();
+        server.await.unwrap().unwrap();
+        drop(host);
+        let _ = client.await;
     }
 
     #[tokio::test]
