@@ -232,7 +232,10 @@ mod tests {
         }
     }
 
-    fn pairs(pairs: &[((u32, u32), (u32, u32))]) -> Vec<OriginSpan> {
+    /// A text span and the source span it maps to.
+    type Pair = ((u32, u32), (u32, u32));
+
+    fn pairs(pairs: &[Pair]) -> Vec<OriginSpan> {
         pairs
             .iter()
             .map(|&((ts, te), (ss, se))| OriginSpan {
