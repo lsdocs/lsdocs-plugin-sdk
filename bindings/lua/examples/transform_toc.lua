@@ -56,16 +56,20 @@ local function plain_text(nodes)
   return table.concat(out)
 end
 
--- The sections among `nodes` (from index `from`) as `{ id, title, level,
--- children }` entries, leaving out sections whose title is deeper than
--- `depth`.
+-- The sections among `nodes` (from index `from`), and in custom nodes among
+-- them, as `{ id, title, level, children }` entries, leaving out sections
+-- whose title is deeper than `depth`.
 local function entries(nodes, depth, from)
   local out = {}
   for i = from or 1, #nodes do
     local node = nodes[i]
     local children = node.children or {}
     local heading = children[1]
-    if
+    if node.type == "custom" then
+      for _, entry in ipairs(entries(children, depth)) do
+        out[#out + 1] = entry
+      end
+    elseif
       node.type == "section"
       and node.id ~= nil
       and heading ~= nil
