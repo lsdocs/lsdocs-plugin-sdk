@@ -24,7 +24,8 @@ use lsdocs_protocol::{Fragment, FragmentContext, Origin, OriginSpan, ParseParams
 pub fn finish(params: &ParseParams, mut result: ParseResult) -> ParseResult {
     if let Some(Fragment {
         context: FragmentContext::Inline,
-    }) = params.fragment
+        ..
+    }) = &params.fragment
         && let [Node::Paragraph(_)] = result.document.children.as_slice()
         && let Some(Node::Paragraph(paragraph)) = result.document.children.pop()
     {
@@ -222,7 +223,10 @@ mod tests {
         ParseParams {
             source: "page.md".into(),
             text: "a *b*".into(),
-            fragment: fragment.map(|context| Fragment { context }),
+            fragment: fragment.map(|context| Fragment {
+                context,
+                ..Fragment::default()
+            }),
             origin: origin.map(|(source, offset)| Origin {
                 source: source.into(),
                 offset,
@@ -336,6 +340,16 @@ mod tests {
         let block = Some(FragmentContext::Block);
         let kept = result(vec![paragraph((0, 5), vec![text("a")])], vec![]);
         assert_eq!(finish(&params(block, None), kept.clone()), kept);
+    }
+
+    #[test]
+    fn a_dialect_preset_changes_no_result() {
+        let mut params = params(Some(FragmentContext::Inline), None);
+        if let Some(fragment) = &mut params.fragment {
+            fragment.dialect_preset = Some("doxygen".into());
+        }
+        let one = result(vec![paragraph((0, 5), vec![text("a")])], vec![]);
+        assert_eq!(finish(&params, one).document.children, vec![text("a")]);
     }
 
     #[test]
