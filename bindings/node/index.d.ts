@@ -182,7 +182,7 @@ export interface ParseParams {
   source: string
   text: string
   /** Present when `text` is a piece of a document: return its nodes as `document.children`. */
-  fragment?: { context?: 'block' | 'inline' }
+  fragment?: { context?: 'block' | 'inline'; dialect_preset?: string }
   /** Where `text` really comes from, for diagnostics: its file and byte offset in it. */
   origin?: { source: string; offset?: number }
 }
