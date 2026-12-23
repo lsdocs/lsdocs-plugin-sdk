@@ -36,8 +36,8 @@ function plainText(nodes) {
 }
 
 /**
- * The sections among `nodes` as entries, leaving out sections whose title
- * is deeper than `depth`.
+ * The sections among `nodes`, and in custom nodes among them, as entries,
+ * leaving out sections whose title is deeper than `depth`.
  * @param {Node[]} nodes
  * @param {number} depth
  * @returns {Entry[]}
@@ -46,6 +46,10 @@ function entries(nodes, depth) {
   /** @type {Entry[]} */
   const out = []
   for (const node of nodes) {
+    if (node.type === 'custom') {
+      out.push(...entries(node.children ?? [], depth))
+      continue
+    }
     if (node.type !== 'section' || node.id == null) continue
     const [heading, ...rest] = node.children
     if (heading?.type !== 'heading' || heading.level > depth) continue

@@ -38,10 +38,14 @@ def plain_text(nodes: list[Node]) -> str:
 
 
 def entries(nodes: list[Node], depth: int) -> list[dict[str, Any]]:
-    """The sections among ``nodes`` as ``{id, title, children}`` entries,
-    leaving out sections whose title is deeper than ``depth``."""
+    """The sections among ``nodes``, and in custom nodes among them, as
+    ``{id, title, children}`` entries, leaving out sections whose title is
+    deeper than ``depth``."""
     out = []
     for node in nodes:
+        if node["type"] == "custom":
+            out.extend(entries(node.get("children", []), depth))
+            continue
         if node["type"] != "section" or node.get("id") is None:
             continue
         children = node.get("children", [])
