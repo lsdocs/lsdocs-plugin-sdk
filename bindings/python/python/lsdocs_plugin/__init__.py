@@ -2,7 +2,7 @@
 
 A plugin is a :class:`Plugin` with handlers registered by decorator. Each
 handler receives the request params (a dict shaped like the protocol schema)
-and a :class:`Context`, and returns the result::
+and a ``Context``, and returns the result::
 
     from lsdocs_plugin import Node, Plugin, Scope, Stage
 
@@ -21,7 +21,7 @@ and a :class:`Context`, and returns the result::
         plugin.main()
 
 A hook declares what it reads and writes, always (an empty list for
-nothing): :class:`Node` kinds, :class:`Custom` kinds, :class:`Directive`
+nothing): :data:`Node` kinds, :class:`Custom` kinds, :class:`Directive`
 and :class:`Role` syntax, :class:`Metadata` keys, :class:`Collection`
 entries and :data:`DOCUMENTS`; data items in wire form (dicts such as
 ``{"node": "heading"}``) work too. Its handler gets ``{"hook",
@@ -399,7 +399,7 @@ class Plugin:
 
         The handler is ``func(args, cwd, ctx)``: the arguments after the
         name (untouched), the user's working directory, and a
-        :class:`Context`. It returns the exit code (``None`` is 0) and may
+        ``Context``. It returns the exit code (``None`` is 0) and may
         read stdin and ``print()`` to stdout; an exception prints its
         traceback and exits 1.
         """
