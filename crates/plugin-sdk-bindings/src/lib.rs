@@ -457,6 +457,9 @@ impl RewriteDocument for DynHook {
             if let Some(o) = new.as_object_mut() {
                 o.entry("source")
                     .or_insert(Value::String(doc.source.clone()));
+                // The spans of the nodes it kept point into them.
+                o.entry("sources")
+                    .or_insert_with(|| serde_json::json!(doc.sources));
             }
             *doc = serde_json::from_value(new).map_err(|e| {
                 PluginError::new(format!(
@@ -1129,8 +1132,14 @@ mod tests {
         assert!(err.message().contains("cannot return a document"), "{err}");
 
         // Writing a node kind makes it a rewrite hook; a bare document is fine.
-        let shout = plugin.hook_document(run("shout"), &ctx).await.unwrap();
-        assert_eq!(shout.document.unwrap().children, [text("HI")]);
+        let mut params = run("shout");
+        params.document.sources = vec!["/src/a.py".into()];
+        let shout = plugin.hook_document(params, &ctx).await.unwrap();
+        let document = shout.document.unwrap();
+        assert_eq!(document.children, [text("HI")]);
+        // What it leaves out of the document's files is filled in.
+        assert_eq!(document.source, "a.txt");
+        assert_eq!(document.sources, ["/src/a.py"]);
 
         // Project hooks read delivered collections.
         deliver(

@@ -3,10 +3,15 @@
  * example. Types follow the protocol schemas in `schema/`.
  */
 
-/** A byte range in the source text (end exclusive). */
+/** A byte range in the text of a file (end exclusive). */
 export interface Span {
   start: number
   end: number
+  /**
+   * The file: its index in the document's `sources`, for content from
+   * another file than the document's own.
+   */
+  source?: number
 }
 
 interface NodeBase {
@@ -88,6 +93,12 @@ export interface LinkTarget {
 /** A parsed source document. */
 export interface Document {
   source: string
+  /**
+   * The other files that parts of the content come from (see
+   * `Span.source`). A hook that returns the document keeps them, and only
+   * adds to the end.
+   */
+  sources?: string[]
   metadata?: Record<string, unknown>
   children: Node[]
 }
@@ -96,6 +107,7 @@ export interface Diagnostic {
   severity: 'error' | 'warning' | 'info' | 'hint'
   message: string
   source?: string
+  /** Where in `source`, or in the file `span.source` names. */
   span?: Span
   code?: string
   /** Ways to fix it, the preferred first. */
@@ -106,7 +118,7 @@ export interface Diagnostic {
 
 export interface Fix {
   message: string
-  edits: { span: Span; text: string }[]
+  edits: { span: Omit<Span, 'source'>; text: string }[]
   /** Whether it keeps the meaning, so tools may apply it without asking. */
   safe?: boolean
 }
