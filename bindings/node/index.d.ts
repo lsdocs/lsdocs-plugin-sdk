@@ -433,7 +433,10 @@ export type Data = NodeKind | DirectiveItem | RoleItem | MetadataKey | Collectio
 /** What every hook result may carry besides its own fields. */
 interface HookExtras {
   diagnostics?: Diagnostic[]
-  /** Source files the result depends on (paths relative to the source directory). */
+  /**
+   * Files the result depends on, or directories for the list of what is
+   * directly in them (absolute paths, or relative to the project directory).
+   */
   dependencies?: string[]
 }
 

@@ -906,7 +906,8 @@ impl<S> DocumentOutput<S> {
         self.diagnostics.push(diagnostic);
     }
 
-    /// Records a file the result depends on, as in
+    /// Records a file the result depends on, or a directory for the list of
+    /// what is directly in it, as in
     /// [`lsdocs_protocol::ParseResult::dependencies`].
     pub fn depends_on(&mut self, path: impl Into<String>) {
         self.dependencies.push(path.into());
@@ -1009,7 +1010,8 @@ impl ProjectOutput {
         self.result.diagnostics.push(diagnostic);
     }
 
-    /// Records a file the result depends on, as in
+    /// Records a file the result depends on, or a directory for the list of
+    /// what is directly in it, as in
     /// [`lsdocs_protocol::ParseResult::dependencies`].
     pub fn depends_on(&mut self, path: impl Into<String>) {
         self.result.dependencies.push(path.into());
