@@ -39,7 +39,7 @@ test('--version names the protocol', () => {
   const out = run('--version')
   assert.equal(out.status, 0)
   assert.equal(out.stdout.trim(), `js-commands 0.1.0 (protocol ${PROTOCOL_VERSION})`)
-  assert.equal(PROTOCOL_VERSION, '0.9.1')
+  assert.equal(PROTOCOL_VERSION, '0.10.0')
 })
 
 test('an unknown command is a usage error', () => {
