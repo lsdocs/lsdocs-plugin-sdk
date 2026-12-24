@@ -34,6 +34,11 @@ entries and :data:`DOCUMENTS`; data items in wire form (dicts such as
   or under ``"document"``), with ``"entries"`` if it adds any;
 - a project hook: ``{"entries", "documents"}``.
 
+A node's ``"span"`` is a byte range in the document's file, or with a
+``"source"``, in the file of that index in the document's ``"sources"``:
+only add to the end of that list. A diagnostic may have a node's span as
+it is.
+
 Any of them may add ``"diagnostics"`` and ``"dependencies"``. ``entries``
 maps each collection the hook writes to a list of values; the host stamps
 each with the plugin and the document it came from. A hook reads a

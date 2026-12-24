@@ -95,7 +95,8 @@ export interface Document {
   source: string
   /**
    * The other files that parts of the content come from (see
-   * `Span.source`). Only add to the end.
+   * `Span.source`). A hook that returns the document keeps them, and only
+   * adds to the end.
    */
   sources?: string[]
   metadata?: Record<string, unknown>
@@ -106,6 +107,7 @@ export interface Diagnostic {
   severity: 'error' | 'warning' | 'info' | 'hint'
   message: string
   source?: string
+  /** Where in `source`, or in the file `span.source` names. */
   span?: Span
   code?: string
   /** Ways to fix it, the preferred first. */
@@ -116,7 +118,7 @@ export interface Diagnostic {
 
 export interface Fix {
   message: string
-  edits: { span: Span; text: string }[]
+  edits: { span: Omit<Span, 'source'>; text: string }[]
   /** Whether it keeps the meaning, so tools may apply it without asking. */
   safe?: boolean
 }

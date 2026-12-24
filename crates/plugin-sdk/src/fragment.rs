@@ -5,10 +5,10 @@
 //! its result. A plugin that asks for one ([`Context::host_parse`]) and
 //! inserts the nodes into its own document fixes their spans up with
 //! [`shift_spans`] (the text is a contiguous slice of its source),
-//! [`spans_to_origin`] (it is from another file, such as a doc comment) or
-//! [`pin_spans`] (neither, e.g. it was de-indented), and renumbers its
-//! section titles with [`nest_sections`]. [`move_spans`] is for nodes from
-//! a whole document put into another.
+//! [`spans_to_origin`] and [`move_spans`] (it is from another file, such as
+//! a doc comment) or [`pin_spans`] (neither, e.g. it was de-indented), and
+//! renumbers its section titles with [`nest_sections`]. [`move_spans`]
+//! alone is for nodes from a whole document put into another.
 //!
 //! [`Context::host_parse`]: crate::Context::host_parse
 
@@ -22,7 +22,12 @@ use lsdocs_protocol::{Fragment, FragmentContext, Origin, OriginSpan, ParseParams
 ///   paragraph's children. (Anything else is left as blocks.)
 /// - With an `origin`, diagnostics about the text (whose `source` is the
 ///   request's `source`, or none) name `origin.source`, and their spans are
-///   shifted by `origin.offset` (their fixes' edits too), or mapped through `origin.spans` (their fixes dropped). Node spans stay relative to the text.
+///   shifted by `origin.offset` (their fixes' edits too), or mapped
+///   through `origin.spans` (their fixes dropped). Those whose span is in
+///   another file ([`Span::source`]) stay. Node spans stay relative to the
+///   text.
+/// - A fragment's node loses a span in another file, as the caller does
+///   not read the document's `sources`.
 pub fn finish(params: &ParseParams, mut result: ParseResult) -> ParseResult {
     if let Some(Fragment {
         context: FragmentContext::Inline,
@@ -32,6 +37,11 @@ pub fn finish(params: &ParseParams, mut result: ParseResult) -> ParseResult {
         && let Some(Node::Paragraph(paragraph)) = result.document.children.pop()
     {
         result.document.children = paragraph.children;
+    }
+    if params.fragment.is_some() {
+        each_span(&mut result.document.children, &mut |span| {
+            *span = span.filter(|s| s.source.is_none());
+        });
     }
     if let Some(origin) = &params.origin {
         apply_origin(&params.source, &params.text, origin, &mut result);
@@ -106,49 +116,32 @@ pub fn shift_spans(nodes: &mut [Node], offset: u32) {
 }
 
 /// Makes the spans of `nodes`, parsed from the fragment `text`, places in
-/// the file of its `origin` (a doc comment's source file, say), for nodes
-/// inserted into `document`: the file is added to the document's `sources`
-/// if it is not there. A span of no known place there becomes `unmapped`,
-/// such as that of the directive that brought the text in. Nodes without a
-/// span keep none, and those already in another file stay as they are.
-pub fn spans_to_origin(
-    nodes: &mut [Node],
-    text: &str,
-    origin: &Origin,
-    document: &mut Document,
-    unmapped: Option<Span>,
-) {
+/// the file of its `origin` (a doc comment's source file, say). One of no
+/// known place there is dropped. To insert the nodes into a document,
+/// [`move_spans`] then names the file: `from` is
+/// `Document::new(origin.source)`.
+pub fn spans_to_origin(nodes: &mut [Node], text: &str, origin: &Origin) {
     each_span(nodes, &mut |own| {
-        let Some(span) = own.filter(|s| s.source.is_none()) else {
-            return;
-        };
-        *own = match map_span(text, origin, span) {
-            Some(at) => Some(in_file(at, &origin.source, document)),
-            None => unmapped,
-        };
+        *own = own.and_then(|span| map_span(text, origin, span));
     });
 }
 
 /// Makes the spans of `nodes`, taken out of the document `from`, places in
 /// the same files for `into`, the document they are inserted into: the
 /// files are added to its `sources`. A span in a file `from` does not list
-/// is dropped.
+/// is dropped. Call it once: the spans are then `into`'s.
 pub fn move_spans(nodes: &mut [Node], from: &Document, into: &mut Document) {
     each_span(nodes, &mut |own| {
         *own = own.and_then(|span| {
             let file = from.source_of(span)?;
-            Some(in_file(Span::new(span.start, span.end), file, into))
+            let own = Span::new(span.start, span.end);
+            Some(if file == into.source {
+                own
+            } else {
+                own.in_source(into.add_source(file))
+            })
         });
     });
-}
-
-/// `span` of the file `file`, for a node of `document`.
-fn in_file(span: Span, file: &str, document: &mut Document) -> Span {
-    if file == document.source {
-        span
-    } else {
-        span.in_source(document.add_source(file))
-    }
 }
 
 /// Calls `change` with every span in `nodes`, recursively.
@@ -555,42 +548,47 @@ mod tests {
 
     #[test]
     fn spans_go_to_the_origin() {
-        let origin = |source: &str, offset, spans| Origin {
-            source: source.into(),
+        let origin = |offset, spans| Origin {
+            source: "/src/m.ts".into(),
             offset,
             spans,
         };
-        let nodes = || vec![paragraph((0, 8), vec![emphasis((3, 8)), text("c")])];
+        let moved = |origin: &Origin| {
+            let mut nodes = vec![paragraph((0, 8), vec![emphasis((3, 8)), text("c")])];
+            spans_to_origin(&mut nodes, "abcTOKENxy", origin);
+            nodes
+        };
+        let at = |start, end| Some(Span::new(start, end));
+        let through = moved(&origin(0, token_spans()));
+        assert_eq!(spans(&through), [at(10, 25), at(13, 25), None, None]);
+        let by = moved(&origin(100, vec![]));
+        assert_eq!(spans(&by), [at(100, 108), at(103, 108), None, None]);
+        // One of no place in the file is dropped.
+        let mut some = moved(&origin(0, pairs(&[((3, 8), (30, 35))])));
+        assert_eq!(spans(&some), [None, at(30, 35), None, None]);
+
+        // Then in a page.
         let mut page = Document::new("page.md");
-        page.sources = vec!["/src/a.ts".into()];
+        move_spans(&mut some, &Document::new("/src/m.ts"), &mut page);
+        let there = Some(Span::new(30, 35).in_source(0));
+        assert_eq!(spans(&some), [None, there, None, None]);
+        assert_eq!(page.sources, ["/src/m.ts"]);
+    }
 
-        // Through pairs, into a file the page did not list.
-        let mut moved = nodes();
-        let m = origin("/src/m.ts", 0, token_spans());
-        spans_to_origin(&mut moved, "abcTOKENxy", &m, &mut page, None);
-        assert_eq!(page.sources, ["/src/a.ts", "/src/m.ts"]);
-        let at = |start, end| Some(Span::new(start, end).in_source(1));
-        assert_eq!(spans(&moved), [at(10, 25), at(13, 25), None, None]);
-
-        // By an offset.
-        let mut moved = nodes();
-        let m = origin("/src/m.ts", 100, vec![]);
-        spans_to_origin(&mut moved, "", &m, &mut page, None);
-        assert_eq!(spans(&moved), [at(100, 108), at(103, 108), None, None]);
-
-        // One of no place in the file is where the caller says.
-        let mut moved = nodes();
-        let here = Some(Span::new(7, 9));
-        let m = origin("/src/m.ts", 0, pairs(&[((3, 8), (30, 35))]));
-        spans_to_origin(&mut moved, "abcTOKENxy", &m, &mut page, here);
-        assert_eq!(spans(&moved), [here, at(30, 35), None, None]);
-
-        // The document's own file has no index.
-        let mut moved = nodes();
-        let m = origin("page.md", 100, vec![]);
-        spans_to_origin(&mut moved, "", &m, &mut page, None);
-        assert_eq!(spans(&moved)[0], Some(Span::new(100, 108)));
-        assert_eq!(page.sources.len(), 2);
+    /// A caller would read them against its own document.
+    #[test]
+    fn fragments_have_no_spans_in_other_files() {
+        let mut nodes = vec![paragraph((0, 5), vec![emphasis((2, 5))])];
+        *nodes[0].span_mut() = Some(Span::new(0, 5).in_source(0));
+        let block = Some(FragmentContext::Block);
+        let done = finish(&params(block, None), result(nodes.clone(), vec![]));
+        assert_eq!(
+            spans(&done.document.children),
+            [None, Some(Span::new(2, 5)), None]
+        );
+        // A whole document has its `sources`.
+        let whole = result(nodes, vec![]);
+        assert_eq!(finish(&params(None, None), whole.clone()), whole);
     }
 
     #[test]

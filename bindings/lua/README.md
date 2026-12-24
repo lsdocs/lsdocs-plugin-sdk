@@ -70,7 +70,10 @@ the context, may read stdin and print to stdout, and returns the exit code.
   entries }` (`lsdocs.null` removes a metadata key; returning a document is
   an error); one that writes a node kind returns the document, alone or
   under `document`; a project hook returns `{ entries, documents }`. Any
-  may add `diagnostics` and `dependencies`. `entries` maps each collection
+  may add `diagnostics` and `dependencies`. A node's `span` is a byte
+  range in the document's file, or with a `source`, in the file of that
+  index (from 0) in the document's `sources`; only add to the end of that
+  list. `entries` maps each collection
   the hook writes to a list of values; `ctx:entries(handle)` reads one it
   declares in `reads` (`{ from, source, value }` each), and
   `ctx:is_unread(handle)` says whether nobody reads one it writes. Files
