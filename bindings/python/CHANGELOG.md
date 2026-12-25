@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/lsdocs/lsdocs-plugin-sdk/compare/lsdocs-plugin-python/v0.1.0...lsdocs-plugin-python/v0.2.0) - 2026-12-25
+
+### Added
+
+- links in code blocks, and optional references (protocol 0.10.1) ([#74](https://github.com/lsdocs/lsdocs-plugin-sdk/pull/74))
+- [**breaking**] spans in other files (protocol 0.10.0) ([#73](https://github.com/lsdocs/lsdocs-plugin-sdk/pull/73))
+- fragments with a dialect preset (protocol 0.9.1) ([#71](https://github.com/lsdocs/lsdocs-plugin-sdk/pull/71))
+- list the sections inside custom nodes in the toc ports ([#70](https://github.com/lsdocs/lsdocs-plugin-sdk/pull/70))
+- [**breaking**] Origin.spans fragment mapping and a shutdown callback (protocol 0.9.0) ([#68](https://github.com/lsdocs/lsdocs-plugin-sdk/pull/68))
+- [**breaking**] plugin commands and the generated command line ([#63](https://github.com/lsdocs/lsdocs-plugin-sdk/pull/63))
+- protocol 1.0-rc.7: descriptions in declarations ([#61](https://github.com/lsdocs/lsdocs-plugin-sdk/pull/61))
+- [**breaking**] protocol 1.0-rc.6: output prefixes, Context::site() as Arc<SiteInfo> ([#56](https://github.com/lsdocs/lsdocs-plugin-sdk/pull/56))
+- [**breaking**] protocol 1.0-rc.5: hook priorities ([#55](https://github.com/lsdocs/lsdocs-plugin-sdk/pull/55))
+- [**breaking**] stage names draft, edit, layout, index, audit ([#53](https://github.com/lsdocs/lsdocs-plugin-sdk/pull/53))
+- *(sdk)* [**breaking**] collections, typed syntax items and parser built-ins ([#50](https://github.com/lsdocs/lsdocs-plugin-sdk/pull/50))
+- *(sdk)* [**breaking**] hook API with typed results and exports ([#43](https://github.com/lsdocs/lsdocs-plugin-sdk/pull/43))
+- [**breaking**] project info and fragment parsing for protocol 1.0-rc.1 ([#32](https://github.com/lsdocs/lsdocs-plugin-sdk/pull/32))
+
+### Fixed
+
+- sys.exit in a Python command, and Lua's out-of-range exit codes ([#66](https://github.com/lsdocs/lsdocs-plugin-sdk/pull/66))
+- port tests launch the plugins with command, not runtime ([#64](https://github.com/lsdocs/lsdocs-plugin-sdk/pull/64))
+
+### Other
+
+- write the API pages by hand ([#69](https://github.com/lsdocs/lsdocs-plugin-sdk/pull/69))
+- bindings keep their own versions (no version_group) ([#52](https://github.com/lsdocs/lsdocs-plugin-sdk/pull/52))
+- run the toc port tests in lsdocs' CI ([#54](https://github.com/lsdocs/lsdocs-plugin-sdk/pull/54))
+- name the parser-myst builtin in place of parser-markdown ([#28](https://github.com/lsdocs/lsdocs-plugin-sdk/pull/28))
+
 ## [0.1.0](https://github.com/lsdocs/lsdocs-plugin-sdk/releases/tag/lsdocs-plugin-python/v0.1.0) - 2026-11-22
 
 ### Added
