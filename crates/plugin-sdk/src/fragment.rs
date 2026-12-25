@@ -74,9 +74,9 @@ fn apply_origin(source: &str, text: &str, origin: &Origin, result: &mut ParseRes
 /// ends in (`text.start < at <= text.end`): by its distance from
 /// `text.start` where the pair's two spans have the same length, else to
 /// `source.start` (a start) or `source.end` (an end; an empty span at a
-/// pair's start maps to its `source.start`). An end past the last
-/// pair, with only whitespace in `text` after it, maps to that pair's
-/// `source.end`. `None` otherwise.
+/// pair's start maps to its `source.start`). An end in no pair, with only
+/// whitespace in `text` between it and the pair before it (a paragraph's
+/// line break), maps to that pair's `source.end`. `None` otherwise.
 pub fn map_offset(text: &str, spans: &[OriginSpan], at: u32, end: bool) -> Option<u32> {
     let holds = |p: &&OriginSpan| {
         if end {
@@ -100,12 +100,10 @@ pub fn map_offset(text: &str, spans: &[OriginSpan], at: u32, end: bool) -> Optio
             pair.source.start
         });
     }
-    let last = spans.last()?;
-    if !end || at < last.text.end || usize::try_from(at).ok()? > text.len() {
-        return None;
-    }
-    let rest = text.get(usize::try_from(last.text.end).ok()?..)?;
-    rest.trim().is_empty().then_some(last.source.end)
+    let before = spans.iter().rfind(|p| end && p.text.end <= at)?;
+    let between = usize::try_from(before.text.end).ok()?..usize::try_from(at).ok()?;
+    let between = text.get(between)?;
+    between.trim().is_empty().then_some(before.source.end)
 }
 
 /// Adds `offset` to every span in `nodes`, recursively: for nodes parsed
@@ -644,5 +642,26 @@ mod tests {
         );
         // Only the files used.
         assert_eq!(into.sources, ["/src/geo.py", "b.md"]);
+    }
+
+    /// A paragraph's span may end after its line break, which is in no
+    /// pair: it ends where its last line does.
+    #[test]
+    fn ends_between_pairs() {
+        let text = "One.\n\nTwo.\ncopied\nEnd.";
+        let spans = pairs(&[
+            ((0, 4), (10, 14)),
+            ((6, 10), (20, 24)),
+            ((18, 22), (30, 34)),
+        ]);
+        let end = |at| map_offset(text, &spans, at, true);
+        assert_eq!(end(5), Some(14));
+        assert_eq!(end(11), Some(24));
+        // Not after other text.
+        assert_eq!(end(14), None);
+        assert_eq!(end(18), Some(30));
+        // A start is in a pair.
+        assert_eq!(map_offset(text, &spans, 5, false), None);
+        assert_eq!(map_offset(text, &spans, 11, false), None);
     }
 }
