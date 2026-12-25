@@ -49,7 +49,7 @@ local function plain_text(nodes)
       out[#out + 1] = node.value
     elseif node.type == "image" then
       out[#out + 1] = node.alt or ""
-    else
+    elseif node.type ~= "code_block" then
       out[#out + 1] = plain_text(node.children or {})
     end
   end

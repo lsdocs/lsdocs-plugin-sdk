@@ -39,6 +39,10 @@ A node's ``"span"`` is a byte range in the document's file, or with a
 only add to the end of that list. A diagnostic may have a node's span as
 it is.
 
+A ``code_block`` may have ``"children"``, its ``"value"`` again as inline
+nodes with links in it. A hook that changes ``"value"`` changes them too, or
+removes them; one that changes text in general leaves both alone.
+
 Any of them may add ``"diagnostics"`` and ``"dependencies"``. ``entries``
 maps each collection the hook writes to a list of values; the host stamps
 each with the plugin and the document it came from. A hook reads a

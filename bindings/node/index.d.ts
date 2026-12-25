@@ -30,7 +30,18 @@ export type Node =
   | ({ type: 'list'; ordered?: boolean; start?: number } & Parent)
   | ({ type: 'list_item'; checked?: boolean } & Parent)
   | ({ type: 'block_quote' } & Parent)
-  | ({ type: 'code_block'; language?: string; info?: string; value: string } & NodeBase)
+  | ({
+      type: 'code_block'
+      language?: string
+      info?: string
+      value: string
+      /**
+       * The code again as inline nodes, if there is more than text in it,
+       * such as links. Change it along with `value`, or remove it; a hook
+       * that changes text in general leaves both alone.
+       */
+      children?: Node[]
+    } & NodeBase)
   | ({ type: 'table'; align?: Array<'none' | 'left' | 'center' | 'right'> } & Parent)
   | ({ type: 'table_row'; header?: boolean } & Parent)
   | ({ type: 'table_cell'; colspan?: number; rowspan?: number; header?: boolean } & Parent)
@@ -68,6 +79,26 @@ export type Node =
     } & Parent)
   | ({ type: 'caption' } & Parent)
   | ({ type: 'anchor'; id: string } & NodeBase)
+  | ({
+      type: 'pending_reference'
+      domain: string
+      role: string
+      target: string
+      scope?: string[]
+      /** Whether the author gave a title; if not, a resolver may replace `children`. */
+      explicit?: boolean
+      /** Whether it may well have no target: it is not reported then. */
+      optional?: boolean
+      attrs?: Record<string, unknown>
+    } & Parent)
+  | ({
+      type: 'object_target'
+      id: string
+      domain: string
+      kind: string
+      name: string
+      display?: string
+    } & NodeBase)
   | ({ type: 'custom'; kind: string; attrs?: Record<string, unknown> } & Parent)
   | ({
       type: 'directive'
@@ -195,8 +226,12 @@ export interface ParseParams {
   text: string
   /** Present when `text` is a piece of a document: return its nodes as `document.children`. */
   fragment?: { context?: 'block' | 'inline'; dialect_preset?: string }
-  /** Where `text` really comes from, for diagnostics: its file and byte offset in it. */
-  origin?: { source: string; offset?: number }
+  /**
+   * Where `text` really comes from, for diagnostics: its file and byte
+   * offset in it, or, if it is not one piece of the file, the `spans` of
+   * the text and those of the file they come from.
+   */
+  origin?: { source: string; offset?: number; spans?: Array<{ text: Span; source: Span }> }
 }
 export interface ParseResult {
   document: Document

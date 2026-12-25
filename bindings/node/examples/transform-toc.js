@@ -30,6 +30,7 @@ function plainText(nodes) {
     .map((node) => {
       if (node.type === 'text' || node.type === 'inline_code') return node.value
       if (node.type === 'image') return node.alt ?? ''
+      if (node.type === 'code_block') return ''
       return 'children' in node ? plainText(node.children) : ''
     })
     .join('')

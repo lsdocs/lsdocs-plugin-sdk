@@ -52,7 +52,7 @@ fn stdout(output: &Output) -> String {
 fn version_names_the_protocol() {
     let out = run(&["--version"]);
     assert!(out.status.success());
-    assert_eq!(stdout(&out), "example-commands 0.1.0 (protocol 0.10.0)\n");
+    assert_eq!(stdout(&out), "example-commands 0.1.0 (protocol 0.10.1)\n");
 }
 
 #[test]

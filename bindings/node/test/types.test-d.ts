@@ -87,3 +87,29 @@ plugin.command('count', 'Count the arguments', (args: string[], cwd: string) => 
 plugin.command('noop', 'Do nothing', async () => {})
 // @ts-expect-error: an exit code is a number
 plugin.command('bad', 'Return a string', () => 'no')
+
+// Code with a link in it, to a type that nothing may document.
+const code: Document = {
+  source: 'a.md',
+  children: [
+    {
+      type: 'code_block',
+      value: 'Id make();',
+      children: [
+        {
+          type: 'pending_reference',
+          domain: 'cpp',
+          role: 'any',
+          target: 'geo::Id',
+          explicit: true,
+          optional: true,
+          children: [{ type: 'text', value: 'Id' }],
+        },
+        { type: 'text', value: ' make();' },
+      ],
+    },
+    { type: 'code_block', value: 'plain' },
+    { type: 'object_target', id: 'Id', domain: 'cpp', kind: 'struct', name: 'geo::Id' },
+  ],
+}
+void code

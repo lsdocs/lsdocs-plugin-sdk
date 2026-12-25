@@ -227,7 +227,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use lsdocs_protocol::doctree::{Emphasis, Paragraph, text};
+    use lsdocs_protocol::doctree::{CodeBlock, Emphasis, Paragraph, text};
     use lsdocs_protocol::{Diagnostic, OriginSpan, Severity};
 
     fn paragraph(span: (u32, u32), children: Vec<Node>) -> Node {
@@ -544,6 +544,24 @@ mod tests {
         }
         let done = finish(&p, result(vec![], vec![d.clone()]));
         assert_eq!(done.diagnostics, [d]);
+    }
+
+    #[test]
+    fn spans_in_code_blocks_shift() {
+        let mut nodes = vec![
+            CodeBlock {
+                span: Some(Span::new(0, 5)),
+                value: "ab".into(),
+                children: vec![emphasis((2, 4))],
+                ..CodeBlock::default()
+            }
+            .into(),
+        ];
+        shift_spans(&mut nodes, 10);
+        assert_eq!(
+            spans(&nodes)[..2],
+            [Some(Span::new(10, 15)), Some(Span::new(12, 14))]
+        );
     }
 
     #[test]
