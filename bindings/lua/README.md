@@ -73,7 +73,10 @@ the context, may read stdin and print to stdout, and returns the exit code.
   may add `diagnostics` and `dependencies`. A node's `span` is a byte
   range in the document's file, or with a `source`, in the file of that
   index (from 0) in the document's `sources`; only add to the end of that
-  list. `entries` maps each collection
+  list. A `code_block` may have `children`, its `value` again as inline
+  nodes with links in it: a hook that changes `value` changes them too, or
+  removes them, and one that changes text in general leaves both alone.
+  `entries` maps each collection
   the hook writes to a list of values; `ctx:entries(handle)` reads one it
   declares in `reads` (`{ from, source, value }` each), and
   `ctx:is_unread(handle)` says whether nobody reads one it writes. Files

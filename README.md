@@ -22,8 +22,8 @@ adapt idioms.
 
 - Node.js and Lua: context events (logs, progress, diagnostics) reach the host
   when the handler finishes, not as they happen.
-- Python and Node.js types (`TypedDict`s in `_native.pyi`, `index.d.ts`)
-  are written by hand, not generated from the protocol's schemas.
+- Python and Node.js types (`_native.pyi`, `index.d.ts`) are written by
+  hand, not generated from the protocol's schemas.
 - Free-threaded Python builds have never been tried.
 - `testing::run` (and the bindings' `run`) skips `index` and `audit` hooks (there
   are no rendered pages), ignores `before` / `after`, and does not check

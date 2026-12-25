@@ -32,7 +32,7 @@ def plain_text(nodes: list[Node]) -> str:
             out.append(node["value"])
         elif node["type"] == "image":
             out.append(node.get("alt", ""))
-        else:
+        elif node["type"] != "code_block":
             out.append(plain_text(node.get("children", [])))
     return "".join(out)
 
