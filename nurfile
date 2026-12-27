@@ -167,6 +167,23 @@ def "nur test ports" [] {
     }
 }
 
+# Formats the Python code with ruff (`--check` only checks).
+def "nur fmt python" [--check] {
+    if $check { uv-lint ruff format --check } else { uv-lint ruff format }
+}
+
+# Lints the Python code with ruff and checks its types with mypy.
+def "nur lint python" [] {
+    uv-lint ruff check
+    uv-lint mypy
+}
+
+# Runs a tool of the `lint` group (pyproject.toml), without building the
+# package.
+def --wrapped uv-lint [...args] {
+    run-cmd uv run --quiet --isolated --only-group lint ...$args
+}
+
 # Formats the Lua code with StyLua (`--check` only checks).
 def "nur fmt lua" [--check] {
     cd bindings/lua
@@ -212,6 +229,8 @@ def "nur ci" [] {
     # matching this SDK only exists once lsdocs depends on it. lsdocs' CI runs
     # them (`nur test ports`) with the SDK revision its Cargo.lock pins.
     with-env {LSDOCS_BIN: ""} {
+        nur fmt python --check
+        nur lint python
         nur test python
         nur test node
         nur fmt lua --check

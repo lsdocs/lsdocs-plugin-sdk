@@ -16,7 +16,8 @@ from __future__ import annotations
 import tomllib
 from typing import Any
 
-from lsdocs_plugin import Context, Custom, Metadata, Node as Kind, Plugin, Scope, Stage
+from lsdocs_plugin import Context, Custom, Metadata, Plugin, Scope, Stage
+from lsdocs_plugin import Node as Kind
 
 # Its settings are lsdocs' own plugin's: `.config/lsdocs/<name>/settings.toml`.
 SETTINGS = "lsdocs/{name}/settings.toml"
@@ -107,8 +108,8 @@ def link_list(items: list[dict[str, Any]]) -> Node:
     ],
 )
 def toc(params: dict[str, Any], ctx: Context) -> Node:
-    document = params["document"]
-    text = ctx.settings.get(SETTINGS.format(name=ctx.config["name"]))
+    document: Node = params["document"]
+    text = (ctx.settings or {}).get(SETTINGS.format(name=ctx.config["name"]))
     settings = tomllib.loads(text) if text else {}
     sections = entries(document["children"], settings.get("depth", 3))
     if sections:

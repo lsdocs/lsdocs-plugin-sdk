@@ -149,12 +149,47 @@ class Priority(enum.IntEnum):
     """After nearly everything else in the stage."""
 
 
-# One member per core node kind (``Node.SECTION``, ``Node.LIST_ITEM``, ...),
-# from the Rust SDK's list, so the two cannot drift apart.
-Node = enum.Enum("Node", {kind.upper(): kind for kind in _native.NODE_KINDS})  # type: ignore[misc]
-Node.__doc__ = "A core node kind of the document tree, e.g. ``Node.HEADING``."
-Node.__module__ = __name__
-Node._data = property(lambda self: {"node": self.value})  # type: ignore[attr-defined]
+class Node(enum.Enum):
+    """A core node kind of the document tree, e.g. ``Node.HEADING``."""
+
+    # The Rust SDK's list, in its order (a test compares them).
+    SECTION = "section"
+    HEADING = "heading"
+    PARAGRAPH = "paragraph"
+    LIST = "list"
+    LIST_ITEM = "list_item"
+    BLOCK_QUOTE = "block_quote"
+    CODE_BLOCK = "code_block"
+    TABLE = "table"
+    TABLE_ROW = "table_row"
+    TABLE_CELL = "table_cell"
+    THEMATIC_BREAK = "thematic_break"
+    RAW = "raw"
+    TEXT = "text"
+    EMPHASIS = "emphasis"
+    STRONG = "strong"
+    SUBSCRIPT = "subscript"
+    SUPERSCRIPT = "superscript"
+    INLINE_CODE = "inline_code"
+    LINK = "link"
+    IMAGE = "image"
+    LINE_BREAK = "line_break"
+    ADMONITION = "admonition"
+    DEFINITION_LIST = "definition_list"
+    DEFINITION_TERM = "definition_term"
+    DEFINITION_DESCRIPTION = "definition_description"
+    FOOTNOTE_REFERENCE = "footnote_reference"
+    FOOTNOTE_DEFINITION = "footnote_definition"
+    MATH = "math"
+    FIGURE = "figure"
+    CAPTION = "caption"
+    ANCHOR = "anchor"
+    PENDING_REFERENCE = "pending_reference"
+    OBJECT_TARGET = "object_target"
+
+    @property
+    def _data(self) -> dict[str, Any]:
+        return {"node": self.value}
 
 
 @dataclass(frozen=True)
@@ -278,6 +313,7 @@ Handler = Callable[[dict[str, Any], Context], Any]
 """A handler: ``(params, ctx) -> result``, or an ``async def`` returning it."""
 
 F = TypeVar("F", bound=Handler)
+C = TypeVar("C", bound=Callable[[list[str], str, Context], Any])
 
 
 class Plugin:
@@ -399,7 +435,7 @@ class Plugin:
         """The capabilities reported to the host."""
         return self._native.capabilities()
 
-    def command(self, name: str, summary: str) -> Callable[[F], F]:
+    def command(self, name: str, summary: str) -> Callable[[C], C]:
         """Declares a command, a command-line tool the plugin offers: run
         as ``lsdocs <name> [args...]`` in a project that uses the plugin, or
         as ``<program> <name> [args...]`` (see :meth:`main`). ``name`` is
@@ -413,7 +449,7 @@ class Plugin:
         traceback and exits 1.
         """
 
-        def register(func: F) -> F:
+        def register(func: C) -> C:
             handler = _aio.adapt(func)
 
             def run(args: list[str], cwd: str, ctx: Context) -> int:

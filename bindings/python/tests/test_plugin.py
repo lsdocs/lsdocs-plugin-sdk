@@ -3,9 +3,9 @@
 import asyncio
 import threading
 import time
+from typing import Any, cast
 
 import pytest
-
 from lsdocs_plugin import (
     ALL_NODES,
     DOCUMENTS,
@@ -22,11 +22,12 @@ from lsdocs_plugin import (
     Role,
     Scope,
     Stage,
+    _native,
     testing,
 )
 
 # A rewrite hook that may change any node, for tests about handlers.
-REWRITE = {"reads": [], "writes": [ALL_NODES]}
+REWRITE: dict[str, Any] = {"reads": [], "writes": [ALL_NODES]}
 COUNTS = Collection("counts", {"record": {"n": "integer"}})
 
 
@@ -134,7 +135,10 @@ def test_project_hook_writes_files_from_pages(tmp_path):
         return {
             "entries": {
                 "files": [
-                    {"path": "index.txt", "content": ctx.stash.write("lists/index.txt", "\n".join(paths).encode())},
+                    {
+                        "path": "index.txt",
+                        "content": ctx.stash.write("lists/index.txt", "\n".join(paths).encode()),
+                    },
                     {"path": "raw.bin", "content": {"bytes": b"\x00\xff"}},
                 ]
             }
@@ -142,10 +146,15 @@ def test_project_hook_writes_files_from_pages(tmp_path):
 
     assert plugin.capabilities["hooks"][-1]["id"] == "files"
     pages = [
-        {"from": "lsdocs", "value": {"source": s, "path": s.replace(".txt", ".html"), "metadata": {}}}
+        {
+            "from": "lsdocs",
+            "value": {"source": s, "path": s.replace(".txt", ".html"), "metadata": {}},
+        }
         for s in ("a.txt", "b.txt")
     ]
-    result, _ = testing.hook_project(plugin, "files", collections={"pages": pages}, stash=str(tmp_path))
+    result, _ = testing.hook_project(
+        plugin, "files", collections={"pages": pages}, stash=str(tmp_path)
+    )
     assert result == {
         "entries": {
             "files": [
@@ -244,7 +253,11 @@ def test_renderers_read_and_write_collections():
 def test_parsers_declare_builtins():
     plugin = Plugin("rst")
 
-    @plugin.parse(extensions=["rst"], directives=[{"name": "note", "content": "blocks"}], roles=[{"name": "ref"}])
+    @plugin.parse(
+        extensions=["rst"],
+        directives=[{"name": "note", "content": "blocks"}],
+        roles=[{"name": "ref"}],
+    )
     def parse(params, ctx):
         return {"children": []}
 
@@ -264,10 +277,15 @@ def test_context_settings_progress_and_diagnostics():
         ctx.log("debug", f"depth={ctx.settings['depth']} name={ctx.config['name']}")
         return params["document"]
 
-    _, events = testing.hook_document(plugin, "t", doc(), settings={"depth": 2}, config={"dir": "/c", "name": "t"})
+    _, events = testing.hook_document(
+        plugin, "t", doc(), settings={"depth": 2}, config={"dir": "/c", "name": "t"}
+    )
     assert events == [
         {"kind": "progress", "message": "halfway", "percentage": 50},
-        {"kind": "diagnostics", "diagnostics": [{"severity": "warning", "message": "careful", "code": "x"}]},
+        {
+            "kind": "diagnostics",
+            "diagnostics": [{"severity": "warning", "message": "careful", "code": "x"}],
+        },
         {"kind": "log", "level": "debug", "message": "depth=2 name=t"},
     ]
 
@@ -313,7 +331,7 @@ def test_old_stage_names_are_refused():
     plugin = Plugin("old")
     with pytest.raises(ValueError, match="structure"):
 
-        @plugin.hook("t", scope=Scope.DOCUMENT, stage="structure", **REWRITE)
+        @plugin.hook("t", scope=Scope.DOCUMENT, stage=cast(Any, "structure"), **REWRITE)
         def apply(params, ctx):
             return {}
 
@@ -366,7 +384,7 @@ def test_async_handlers_in_every_phase():
 def test_one_loop_is_shared_across_calls():
     plugin = Plugin("loop")
     loops = []
-    state = {}
+    state: dict[str, Any] = {}
 
     @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, **REWRITE)
     async def apply(params, ctx):
@@ -419,7 +437,10 @@ def test_async_calls_overlap_and_release_the_gil():
         return params["document"]
 
     results = []
-    threads = [threading.Thread(target=lambda: results.append(testing.hook_document(plugin, "t", doc()))) for _ in range(2)]
+    threads = [
+        threading.Thread(target=lambda: results.append(testing.hook_document(plugin, "t", doc())))
+        for _ in range(2)
+    ]
     start = time.perf_counter()
     for t in threads:
         t.start()
@@ -436,7 +457,9 @@ def test_config_files_are_read_at_initialize(tmp_path):
     settings.write_bytes(b"depth = 4\n")
     plugin = Plugin("cfg", "1.0", config_files=["acme/{name}/settings.toml", "acme/{name}/x.ini"])
 
-    @plugin.hook("t", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, reads=[Node.TEXT], writes=[Node.TEXT])
+    @plugin.hook(
+        "t", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, reads=[Node.TEXT], writes=[Node.TEXT]
+    )
     def apply(params, ctx):
         ctx.info(repr(ctx.settings))
         return params["document"]
@@ -445,7 +468,9 @@ def test_config_files_are_read_at_initialize(tmp_path):
     result, _ = testing.call(plugin, "initialize", {}, config=config)
     assert result["config_files"] == ["acme/t/settings.toml", "acme/t/x.ini"]
     _, events = testing.hook_document(plugin, "t", doc(), config=config)
-    assert events[0]["message"] == repr({"acme/t/settings.toml": "depth = 4\n", "acme/t/x.ini": None})
+    assert events[0]["message"] == repr(
+        {"acme/t/settings.toml": "depth = 4\n", "acme/t/x.ini": None}
+    )
 
 
 # -- hooks --------------------------------------------------------------------
@@ -509,13 +534,26 @@ def test_every_kind_of_data_and_ordering_is_declared():
         "priority": 700,
     }
     # Empty lists: it reads and writes nothing.
-    assert open_decl == {"id": "open", "scope": "document", "stage": "draft", "reads": [], "writes": []}
+    assert open_decl == {
+        "id": "open",
+        "scope": "document",
+        "stage": "draft",
+        "reads": [],
+        "writes": [],
+    }
 
 
 def test_priority_and_the_generate_stage():
     plugin = Plugin("p")
 
-    @plugin.hook("g", scope=Scope.PROJECT, stage=Stage.GENERATE, priority=Priority.EARLY, reads=[], writes=[DOCUMENTS])
+    @plugin.hook(
+        "g",
+        scope=Scope.PROJECT,
+        stage=Stage.GENERATE,
+        priority=Priority.EARLY,
+        reads=[],
+        writes=[DOCUMENTS],
+    )
     def run(params, ctx):
         return None
 
@@ -530,9 +568,15 @@ def test_documents_are_write_only():
         Plugin("p").hook("d", scope=Scope.DOCUMENT, stage=Stage.DRAFT, reads=[DOCUMENTS], writes=[])
 
 
+def test_nodes_are_the_core_kinds():
+    assert [kind.value for kind in Node] == _native.NODE_KINDS
+    assert all(kind.name == kind.value.upper() for kind in Node)
+
+
 def test_after_is_gone():
     with pytest.raises(TypeError):
-        Plugin("p").hook("d", scope=Scope.DOCUMENT, stage=Stage.DRAFT, reads=[], writes=[], after=["x/y"])
+        old: dict[str, Any] = {"after": ["x/y"]}
+        Plugin("p").hook("d", scope=Scope.DOCUMENT, stage=Stage.DRAFT, reads=[], writes=[], **old)
 
 
 def test_node_kinds_come_from_the_sdk():
@@ -590,18 +634,22 @@ def test_inspect_hook_returns_metadata_and_entries():
 def test_inspect_hook_cannot_return_a_document():
     plugin = Plugin("p")
 
-    @plugin.hook("toc", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, reads=[], writes=[Metadata("toc")])
+    @plugin.hook(
+        "toc", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, reads=[], writes=[Metadata("toc")]
+    )
     def toc(params, ctx):
         return params["document"]
 
-    with pytest.raises(RuntimeError, match="toc.*cannot return a document"):
+    with pytest.raises(RuntimeError, match=r"toc.*cannot return a document"):
         testing.hook_document(plugin, "toc", doc("a"))
 
 
 def test_undeclared_writes_are_errors():
     plugin = Plugin("p")
 
-    @plugin.hook("toc", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, reads=[], writes=[Metadata("toc")])
+    @plugin.hook(
+        "toc", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, reads=[], writes=[Metadata("toc")]
+    )
     def toc(params, ctx):
         return {"metadata": {"other": 1}}
 
@@ -619,7 +667,9 @@ def test_undeclared_writes_are_errors():
 def test_rewrite_hook_returns_the_document():
     plugin = Plugin("p")
 
-    @plugin.hook("shout", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, reads=[Node.TEXT], writes=[Node.TEXT])
+    @plugin.hook(
+        "shout", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, reads=[Node.TEXT], writes=[Node.TEXT]
+    )
     def shout(params, ctx):
         document = params["document"]
         for node in document["children"]:
@@ -675,9 +725,9 @@ def test_async_hooks_run():
 def test_defines_are_declared_per_session():
     plugin = Plugin("p")
     plugin.defines(nodes=["custom:note", {"name": "custom:x", "override": True}])
-    defines = testing.call(plugin, "initialize", {"protocol_version": PROTOCOL_VERSION})[0]["capabilities"][
-        "defines"
-    ]
+    defines = testing.call(plugin, "initialize", {"protocol_version": PROTOCOL_VERSION})[0][
+        "capabilities"
+    ]["defines"]
     assert defines == {"nodes": [{"name": "custom:note"}, {"name": "custom:x", "override": True}]}
 
 
@@ -688,19 +738,25 @@ def test_declared_descriptions_reach_the_host():
             {
                 "name": "aside",
                 "description": "A side note.",
-                "options": {"class": "value", "hidden": {"kind": "flag", "description": "Leave it out."}},
+                "options": {
+                    "class": "value",
+                    "hidden": {"kind": "flag", "description": "Leave it out."},
+                },
             }
         ],
         roles=[{"name": "kbd", "description": "A key."}],
     )
-    defines = testing.call(plugin, "initialize", {"protocol_version": PROTOCOL_VERSION})[0]["capabilities"][
-        "defines"
-    ]
+    defines = testing.call(plugin, "initialize", {"protocol_version": PROTOCOL_VERSION})[0][
+        "capabilities"
+    ]["defines"]
     assert defines["directives"] == [
         {
             "name": "aside",
             "description": "A side note.",
-            "options": {"class": "value", "hidden": {"kind": "flag", "description": "Leave it out."}},
+            "options": {
+                "class": "value",
+                "hidden": {"kind": "flag", "description": "Leave it out."},
+            },
         }
     ]
     assert defines["roles"] == [{"name": "kbd", "description": "A key."}]
