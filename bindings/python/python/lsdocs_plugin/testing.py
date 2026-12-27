@@ -134,9 +134,7 @@ def run(
     collection to its readers after its writers ran; a collection nobody
     writes is delivered empty. Entries are not checked against shapes.
     The other arguments are :func:`call`'s."""
-    result, events = _native.run(
-        plugin._native, documents, site, settings, config, project, stash
-    )
+    result, events = _native.run(plugin._native, documents, site, settings, config, project, stash)
     return Run(
         documents=result["documents"],
         diagnostics=result["diagnostics"],

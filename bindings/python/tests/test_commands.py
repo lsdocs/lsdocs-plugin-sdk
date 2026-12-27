@@ -7,7 +7,6 @@ import textwrap
 import time
 
 import pytest
-
 from lsdocs_plugin import PROTOCOL_VERSION, Plugin, testing
 
 SCRIPT = textwrap.dedent(

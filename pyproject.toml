@@ -9,6 +9,11 @@ requires-python = ">=3.11"
 classifiers = ["Private :: Do Not Upload"]
 dependencies = ["lsdocs-plugin"]
 
+[dependency-groups]
+# `nur fmt python` and `nur lint python`; without the member, which would
+# have to be built.
+lint = ["mypy==2.5.0", "pytest>=8", "ruff==0.17.8"]
+
 [tool.uv]
 package = false
 
@@ -17,3 +22,32 @@ members = ["bindings/python"]
 
 [tool.uv.sources]
 lsdocs-plugin = { workspace = true }
+
+[tool.ruff]
+line-length = 100
+# Not the code in Markdown.
+include = ["*.py", "*.pyi"]
+
+[tool.ruff.lint]
+select = ["B", "C4", "E", "F", "I", "PIE", "RUF", "SIM", "UP", "W"]
+
+[tool.mypy]
+files = ["bindings/python"]
+mypy_path = "bindings/python/python"
+python_version = "3.11"
+strict = true
+# Tests and scripts are checked, but need no annotations.
+disallow_incomplete_defs = false
+disallow_untyped_calls = false
+disallow_untyped_defs = false
+
+# It has no types.
+[[tool.mypy.overrides]]
+module = "msgpack.*"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "lsdocs_plugin.*"
+disallow_incomplete_defs = true
+disallow_untyped_calls = true
+disallow_untyped_defs = true

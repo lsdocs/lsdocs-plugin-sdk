@@ -21,7 +21,7 @@ LSDOCS = os.environ.get("LSDOCS_BIN")
 pytestmark = pytest.mark.skipif(not LSDOCS, reason="LSDOCS_BIN is not set")
 
 
-def toml_str(value):
+def toml_str(value: object) -> str:
     # Literal (single-quoted) strings keep Windows paths intact.
     return "'" + str(value) + "'"
 
@@ -62,7 +62,9 @@ builtin = "render-html"
 """
 
 
-def build(tmp_path: Path, label: str, toc_plugin: str, env: dict[str, str] | None = None) -> dict[str, bytes]:
+def build(
+    tmp_path: Path, label: str, toc_plugin: str, env: dict[str, str] | None = None
+) -> dict[str, bytes]:
     site = tmp_path / label
     site.mkdir()
     (site / "lsdocs.toml").write_text(config(toc_plugin), encoding="utf-8")
@@ -74,6 +76,7 @@ def build(tmp_path: Path, label: str, toc_plugin: str, env: dict[str, str] | Non
     sphinx = site / ".config" / "lsdocs" / "sphinx" / "settings.toml"
     sphinx.parent.mkdir(parents=True, exist_ok=True)
     sphinx.write_bytes(b"numfig = true\n")
+    assert LSDOCS
     proc = subprocess.run(
         [LSDOCS, "build", "--config", str(site / "lsdocs.toml")],
         capture_output=True,
@@ -84,10 +87,16 @@ def build(tmp_path: Path, label: str, toc_plugin: str, env: dict[str, str] | Non
     assert proc.returncode == 0, proc.stderr
     # tests/site has directives no plugin here handles (lsdocs warns, the
     # same for every toc plugin); any other warning or error fails.
-    rest = "\n".join(line for line in proc.stderr.splitlines() if not line.startswith("warning[unhandled-directive]"))
+    rest = "\n".join(
+        line
+        for line in proc.stderr.splitlines()
+        if not line.startswith("warning[unhandled-directive]")
+    )
     assert "warning" not in rest and "error" not in rest, proc.stderr
     out = site / "site"
-    return {p.relative_to(out).as_posix(): p.read_bytes() for p in sorted(out.rglob("*")) if p.is_file()}
+    return {
+        p.relative_to(out).as_posix(): p.read_bytes() for p in sorted(out.rglob("*")) if p.is_file()
+    }
 
 
 def python_toc(transport: str) -> str:
@@ -115,13 +124,14 @@ def test_python_port_matches_rust(tmp_path):
     assert run_plugin == rust
 
 
-ASYNC_PLUGIN = '''
+ASYNC_PLUGIN = """
 import asyncio
 from lsdocs_plugin import Node, Plugin, Scope, Stage
 
 plugin = Plugin("shout-async", "0.1.0")
 
-@plugin.hook("shout", scope=Scope.DOCUMENT, stage=Stage.LAYOUT, reads=[Node.TEXT], writes=[Node.TEXT])
+@plugin.hook("shout", scope=Scope.DOCUMENT, stage=Stage.LAYOUT,
+             reads=[Node.TEXT], writes=[Node.TEXT])
 async def shout(params, ctx):
     await asyncio.sleep(0)
     def walk(nodes):
@@ -133,7 +143,7 @@ async def shout(params, ctx):
     return params["document"]
 
 plugin.serve()
-'''
+"""
 
 
 def test_async_plugin_builds_and_exits(tmp_path):
