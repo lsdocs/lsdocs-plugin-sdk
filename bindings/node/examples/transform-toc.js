@@ -6,17 +6,26 @@
  *
  * Collects each document's section tree and writes it to the document's
  * `toc` metadata: `[{id, title, level, children}]`. A first section with a
- * level 1 heading is the page title and is left out. With the setting
- * `inline = true` it also inserts a nested list of links to the sections
- * into the document's first section, right after its title. Documents with
- * nothing to list are left alone. Setting `depth` (default 3) is the
- * deepest heading level listed.
+ * level 1 heading is the page title and is left out. A custom node with a
+ * `toc` attribute (`{title, name, kind}`, the last two optional) and an
+ * anchor as its first child is listed too, wherever it is, as
+ * `{id, title, name, kind, children}`: no `level`, and `name` and `kind`
+ * only if given. With the setting `inline = true` it also inserts a nested
+ * list of links to the sections (never to marked nodes) into the
+ * document's first section, right after its title. Documents with nothing
+ * to list are left alone. Setting `depth` (default 3) is the deepest
+ * heading level listed; the marked nodes in a section too deep are listed
+ * in its place.
  *
- * Its output must match the Rust plugin exactly; see test/toc-port.test.js.
+ * Its output must match the Rust plugin exactly; see test/toc-port.test.js
+ * and test/toc-items.test.js.
  */
 
 /** @typedef {import('..').Node} Node */
-/** @typedef {{ id: string, title: string, level: number, children: Entry[] }} Entry */
+/**
+ * A section's entry has a `level`; a marked node's may have a `name` and `kind`.
+ * @typedef {{ id: string, title: string, level?: number, name?: string, kind?: string, children: Entry[] }} Entry
+ */
 
 /** @type {typeof import('..')} */
 const { custom, definePlugin, Scope, Stage, Node: Kind, metadata } = require('..')
@@ -38,30 +47,80 @@ function plainText(nodes) {
 
 /**
  * The sections among `nodes`, and in custom nodes among them, as entries,
- * leaving out sections whose title is deeper than `depth`.
+ * leaving out sections whose title is deeper than `depth`. With `marked`,
+ * also the custom nodes that ask for it; those in a section that is left
+ * out, or in any other node, take its place.
  * @param {Node[]} nodes
  * @param {number} depth
+ * @param {boolean} marked
  * @returns {Entry[]}
  */
-function entries(nodes, depth) {
+function entries(nodes, depth, marked) {
   /** @type {Entry[]} */
   const out = []
   for (const node of nodes) {
-    if (node.type === 'custom') {
-      out.push(...entries(node.children ?? [], depth))
-      continue
+    const children = ('children' in node && node.children) || []
+    if (node.type === 'section') {
+      const entry = sectionEntry(node, depth, marked)
+      if (entry) out.push(entry)
+      else if (marked) out.push(...onlyMarked(children))
+    } else if (node.type === 'custom') {
+      const inner = entries(children, depth, marked)
+      const entry = marked ? markedEntry(node) : undefined
+      if (entry) out.push({ ...entry, children: inner })
+      else out.push(...inner)
+    } else if (marked) {
+      out.push(...onlyMarked(children))
     }
-    if (node.type !== 'section' || node.id == null) continue
-    const [heading, ...rest] = node.children
-    if (heading?.type !== 'heading' || heading.level > depth) continue
-    out.push({
-      id: node.id,
-      title: plainText(heading.children),
-      level: heading.level,
-      children: entries(rest, depth),
-    })
   }
   return out
+}
+
+/**
+ * The entries of the marked nodes among `nodes`, in what is not listed
+ * itself: no section there is, as none is shallow enough.
+ * @param {Node[]} nodes
+ */
+function onlyMarked(nodes) {
+  return entries(nodes, 0, true)
+}
+
+/**
+ * A section's entry, unless its title is deeper than `depth` or it has no
+ * id or title.
+ * @param {Extract<Node, { type: 'section' }>} section
+ * @param {number} depth
+ * @param {boolean} marked
+ * @returns {Entry | undefined}
+ */
+function sectionEntry(section, depth, marked) {
+  const [heading, ...rest] = section.children ?? []
+  if (section.id == null || heading?.type !== 'heading' || heading.level > depth) return undefined
+  return {
+    id: section.id,
+    title: plainText(heading.children),
+    level: heading.level,
+    children: entries(rest, depth, marked),
+  }
+}
+
+/**
+ * The entry, its children still empty, of a custom node whose `toc`
+ * attribute asks for one: it needs a title, and an anchor as its first
+ * child. The attribute is another plugin's, so it may be anything.
+ * @param {Extract<Node, { type: 'custom' }>} node
+ * @returns {Entry | undefined}
+ */
+function markedEntry(node) {
+  const toc = /** @type {{ title?: unknown, name?: unknown, kind?: unknown } | null | undefined} */ (node.attrs?.toc)
+  const anchor = node.children?.[0]
+  if (typeof toc?.title !== 'string') return undefined
+  if (anchor?.type !== 'object_target' && anchor?.type !== 'anchor') return undefined
+  /** @type {Entry} */
+  const entry = { id: anchor.id, title: toc.title, children: [] }
+  if (typeof toc.name === 'string') entry.name = toc.name
+  if (typeof toc.kind === 'string') entry.kind = toc.kind
+  return entry
 }
 
 /**
@@ -112,32 +171,36 @@ const plugin = definePlugin({
   configFiles: [SETTINGS],
 })
 
-// Reads the section tree; writes the `toc` metadata, and with `inline = true`
-// the `custom:toc` node inserted into the first section and the list nodes
-// inside it (declared either way: it only adds ordering).
+// Reads the section tree and the anchors of marked nodes (a page of those may
+// have no heading); writes the `toc` metadata, and with `inline = true` the
+// `custom:toc` node inserted into the first section and the list nodes inside
+// it (declared either way: it only adds ordering).
 plugin.hook(
   {
     id: 'toc',
     scope: Scope.DOCUMENT,
     stage: Stage.LAYOUT,
-    reads: [Kind.SECTION, Kind.HEADING],
+    reads: [Kind.SECTION, Kind.HEADING, Kind.OBJECT_TARGET, Kind.ANCHOR],
     writes: [metadata('toc'), custom('toc'), Kind.LIST, Kind.LIST_ITEM, Kind.PARAGRAPH, Kind.LINK, Kind.TEXT],
   },
   (params, ctx) => {
     const { document } = params
     const text = ctx.settings?.[SETTINGS.replace('{name}', ctx.config.name)]
-    const sections = entries(document.children, depthIn(text))
-    if (sections.length > 0) {
-      const first = sections[0]
-      const rest = sections.slice(1)
-      const listed = [...(first.level === 1 ? first.children : [first]), ...rest]
-      if (listed.length > 0) document.metadata = { ...document.metadata, toc: listed }
-      const items = [...first.children, ...rest]
-      const title = document.children.find((n) => n.type === 'section')
-      if (inlineIn(text) && items.length > 0 && title && 'children' in title) {
-        const at = title.children[0]?.type === 'heading' ? 1 : 0
-        title.children.splice(at, 0, { type: 'custom', kind: 'toc', children: [linkList(items)] })
-      }
+    const depth = depthIn(text)
+    const listed = entries(document.children, depth, true)
+    // The page title (a level 1 first section) is not an entry.
+    const first = listed.findIndex((entry) => entry.level !== undefined)
+    if (listed[first]?.level === 1) listed.splice(first, 1, ...listed[first].children)
+    if (listed.length > 0) document.metadata = { ...document.metadata, toc: listed }
+    // The inline list holds sections only, without the first one, whatever
+    // its level is.
+    const sections = entries(document.children, depth, false)
+    const items = [...(sections[0]?.children ?? []), ...sections.slice(1)]
+    const title = document.children.find((n) => n.type === 'section')
+    if (inlineIn(text) && items.length > 0 && title) {
+      title.children ??= []
+      const at = title.children[0]?.type === 'heading' ? 1 : 0
+      title.children.splice(at, 0, { type: 'custom', kind: 'toc', children: [linkList(items)] })
     }
     return document
   },

@@ -1,12 +1,13 @@
 //! Runs the Lua specs (`spec/*_spec.lua`) in an embedded Lua, with
 //! `require("lsdocs_plugin")` resolving to this crate's module table. Built
 //! with the default features (Lua 5.4) or `--no-default-features
-//! --features luajit,vendored`.
+//! --features luajit,vendored`. `require("toc_items")` is
+//! tests/toc/items.json, as Lua has no JSON parser built in.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::Path;
 
-use mlua::{Function, Lua, Table};
+use mlua::{Function, Lua, LuaSerdeExt, Table, serde::SerializeOptions};
 
 #[test]
 fn lua_specs() {
@@ -18,6 +19,15 @@ fn lua_specs() {
         .collect();
     files.sort();
     assert!(!files.is_empty(), "no specs in {}", dir.display());
+
+    let items = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/toc/items.json");
+    let items: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(items).unwrap()).unwrap();
+    // `null` is `nil`, as in what lsdocs sends.
+    let options = SerializeOptions::new()
+        .serialize_none_to_null(false)
+        .serialize_unit_to_null(false)
+        .set_array_metatable(false);
 
     let mut failures = Vec::new();
     let mut ran = 0;
@@ -34,6 +44,13 @@ fn lua_specs() {
                 "lsdocs_plugin",
                 lua.create_function(|lua, ()| lsdocs_plugin_lua::open(lua))
                     .unwrap(),
+            )
+            .unwrap();
+        let items = lua.to_value_with(&items, options).unwrap();
+        preload
+            .set(
+                "toc_items",
+                lua.create_function(move |_, ()| Ok(items.clone())).unwrap(),
             )
             .unwrap();
         let name = file.file_name().unwrap().to_string_lossy().into_owned();

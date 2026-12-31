@@ -67,6 +67,7 @@ shows them. `nur ci` runs what CI runs: run it before committing. Tools:
 | `bindings/node` | `@lsdocs/plugin`: napi-rs addon + JS package (`index.js`, `index.d.ts`), `node:test` suite. |
 | `bindings/lua` | `lsdocs-plugin` for Lua: mlua module `lsdocs_plugin`, Lua specs (`spec/`) run in an embedded Lua, `lsdocs-lua` (a `lua` with the module built in). |
 | `tests/site` | The site the toc ports render (the bindings' `examples/`). |
+| `tests/toc/items.json` | Pages with marked nodes, and what the Rust transform-toc makes of each (`toc`; `inlined` with `inline = true`): the toc ports must do the same. Take new results from the Rust plugin, never by hand. |
 
 Tasks: `nur test python`, `nur test node` and `nur test lua` build each
 package and run its tests (the toc port tests only with LSDOCS_BIN set);

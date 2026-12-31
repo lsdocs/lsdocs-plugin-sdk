@@ -2,13 +2,19 @@
 
 Collects each document's section tree and writes it to the document's
 ``toc`` metadata: ``[{id, title, level, children}]``. A first section with a
-level 1 heading is the page title and is left out. With the setting
-``inline = true`` it also inserts a nested list of links to the sections
-into the document's first section, right after its title. Documents with
-nothing to list are left alone. The setting ``depth`` (default 3) is the
-deepest heading level listed.
+level 1 heading is the page title and is left out. A custom node with a
+``toc`` attribute (``{title, name, kind}``, the last two optional) and an
+anchor as its first child is listed too, wherever it is, as
+``{id, title, name, kind, children}``: no ``level``, and ``name`` and
+``kind`` only if given. With the setting ``inline = true`` it also inserts a
+nested list of links to the sections (never to marked nodes) into the
+document's first section, right after its title. Documents with nothing to
+list are left alone. The setting ``depth`` (default 3) is the deepest
+heading level listed; the marked nodes in a section too deep are listed in
+its place.
 
-Its output must match the Rust plugin exactly; see tests/test_toc_port.py.
+Its output must match the Rust plugin exactly; see tests/test_toc_port.py and
+tests/test_toc_items.py.
 """
 
 from __future__ import annotations
@@ -38,32 +44,71 @@ def plain_text(nodes: list[Node]) -> str:
     return "".join(out)
 
 
-def entries(nodes: list[Node], depth: int) -> list[dict[str, Any]]:
+def entries(nodes: list[Node], depth: int, marked: bool) -> list[dict[str, Any]]:
     """The sections among ``nodes``, and in custom nodes among them, as
-    ``{id, title, children}`` entries, leaving out sections whose title is
-    deeper than ``depth``."""
+    ``{id, title, level, children}`` entries, leaving out sections whose
+    title is deeper than ``depth``. With ``marked``, also the custom nodes
+    that ask for it, as ``{id, title, name, kind, children}``; those in a
+    section that is left out, or in any other node, take its place."""
     out = []
     for node in nodes:
-        if node["type"] == "custom":
-            out.extend(entries(node.get("children", []), depth))
-            continue
-        if node["type"] != "section" or node.get("id") is None:
-            continue
         children = node.get("children", [])
-        if not children or children[0]["type"] != "heading":
-            continue
-        heading = children[0]
-        if heading["level"] > depth:
-            continue
-        out.append(
-            {
-                "id": node["id"],
-                "title": plain_text(heading.get("children", [])),
-                "level": heading["level"],
-                "children": entries(children[1:], depth),
-            }
-        )
+        if node["type"] == "section":
+            entry = section_entry(node, depth, marked)
+            if entry is not None:
+                out.append(entry)
+            elif marked:
+                out.extend(only_marked(children))
+        elif node["type"] == "custom":
+            inner = entries(children, depth, marked)
+            entry = marked_entry(node) if marked else None
+            if entry is not None:
+                out.append({**entry, "children": inner})
+            else:
+                out.extend(inner)
+        elif marked:
+            out.extend(only_marked(children))
     return out
+
+
+def only_marked(nodes: list[Node]) -> list[dict[str, Any]]:
+    """The entries of the marked nodes among ``nodes``, in what is not
+    listed itself: no section there is, as none is shallow enough."""
+    return entries(nodes, 0, True)
+
+
+def section_entry(section: Node, depth: int, marked: bool) -> dict[str, Any] | None:
+    """A section's entry, unless its title is deeper than ``depth`` or it
+    has no id or title."""
+    children = section.get("children", [])
+    if section.get("id") is None or not children or children[0]["type"] != "heading":
+        return None
+    heading = children[0]
+    if heading["level"] > depth:
+        return None
+    return {
+        "id": section["id"],
+        "title": plain_text(heading.get("children", [])),
+        "level": heading["level"],
+        "children": entries(children[1:], depth, marked),
+    }
+
+
+def marked_entry(node: Node) -> dict[str, Any] | None:
+    """The entry, without its children, of a custom node whose ``toc``
+    attribute asks for one: it needs a title, and an anchor as its first
+    child. The attribute is another plugin's, so it may be anything."""
+    toc = node.get("attrs", {}).get("toc")
+    if not isinstance(toc, dict) or not isinstance(toc.get("title"), str):
+        return None
+    children = node.get("children", [])
+    if not children or children[0]["type"] not in ("object_target", "anchor"):
+        return None
+    entry = {"id": children[0]["id"], "title": toc["title"]}
+    for key in ("name", "kind"):
+        if isinstance(toc.get(key), str):
+            entry[key] = toc[key]
+    return entry
 
 
 def link_list(items: list[dict[str, Any]]) -> Node:
@@ -89,14 +134,15 @@ def link_list(items: list[dict[str, Any]]) -> Node:
     return {"type": "list", "children": out}
 
 
-# Reads the section tree; writes the `toc` metadata, and with `inline = true`
-# the `custom:toc` node inserted into the first section and the list nodes
-# inside it (declared either way: it only adds ordering).
+# Reads the section tree and the anchors of marked nodes (a page of those may
+# have no heading); writes the `toc` metadata, and with `inline = true` the
+# `custom:toc` node inserted into the first section and the list nodes inside
+# it (declared either way: it only adds ordering).
 @plugin.hook(
     "toc",
     scope=Scope.DOCUMENT,
     stage=Stage.LAYOUT,
-    reads=[Kind.SECTION, Kind.HEADING],
+    reads=[Kind.SECTION, Kind.HEADING, Kind.OBJECT_TARGET, Kind.ANCHOR],
     writes=[
         Metadata("toc"),
         Custom("toc"),
@@ -111,19 +157,23 @@ def toc(params: dict[str, Any], ctx: Context) -> Node:
     document: Node = params["document"]
     text = (ctx.settings or {}).get(SETTINGS.format(name=ctx.config["name"]))
     settings = tomllib.loads(text) if text else {}
-    sections = entries(document["children"], settings.get("depth", 3))
-    if sections:
-        rest = sections[1:]
-        first = sections[0]
-        entries_ = (first["children"] if first["level"] == 1 else [first]) + rest
-        if entries_:
-            document.setdefault("metadata", {})["toc"] = entries_
-        items = first["children"] + rest
-        title = next((n for n in document["children"] if n["type"] == "section"), None)
-        if settings.get("inline", False) and items and title is not None:
-            children = title["children"]
-            at = 1 if children and children[0]["type"] == "heading" else 0
-            children.insert(at, {"type": "custom", "kind": "toc", "children": [link_list(items)]})
+    depth = settings.get("depth", 3)
+    listed = entries(document["children"], depth, True)
+    # The page title (a level 1 first section) is not an entry.
+    at = next((i for i, entry in enumerate(listed) if "level" in entry), None)
+    if at is not None and listed[at]["level"] == 1:
+        listed[at : at + 1] = listed[at]["children"]
+    if listed:
+        document.setdefault("metadata", {})["toc"] = listed
+    # The inline list holds sections only, without the first one, whatever
+    # its level is.
+    sections = entries(document["children"], depth, False)
+    items = sections[0]["children"] + sections[1:] if sections else []
+    title = next((n for n in document["children"] if n["type"] == "section"), None)
+    if settings.get("inline", False) and items and title is not None:
+        children = title.setdefault("children", [])
+        at = 1 if children and children[0]["type"] == "heading" else 0
+        children.insert(at, {"type": "custom", "kind": "toc", "children": [link_list(items)]})
     return document
 
 
