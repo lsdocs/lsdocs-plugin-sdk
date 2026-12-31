@@ -87,7 +87,7 @@ def test_main_version(tmp_path):
     out = run(tmp_path, "--version")
     assert out.returncode == 0
     assert out.stdout.strip() == f"py-commands 0.1.0 (protocol {PROTOCOL_VERSION})"
-    assert PROTOCOL_VERSION == "0.10.1"
+    assert PROTOCOL_VERSION == "0.10.2"
 
 
 def test_unknown_command_is_usage_error(tmp_path):
