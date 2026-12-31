@@ -380,6 +380,24 @@ impl Plugin {
         self
     }
 
+    /// Adds a hook declared from the session's setup, as
+    /// [`Plugin::defines`] is: so that it can read the directives that the
+    /// plugin's settings name, say. `declare` returns a hook with the id
+    /// `id`, or `None` to leave it out of the session. It runs again for
+    /// each document, so it should be cheap. Without a session
+    /// ([`Plugin::capabilities`]) it sees a default [`Setup`], whose
+    /// settings are null. Otherwise as [`Plugin::hook`].
+    pub fn hook_with<S, H: Handler<S>>(
+        mut self,
+        id: &str,
+        declare: impl Fn(&Setup) -> Option<Hook<S>> + Send + Sync + 'static,
+        handler: H,
+    ) -> Self {
+        self.hooks
+            .push(Registered::from_setup(id, declare, handler.into_hook().0));
+        self
+    }
+
     /// Adds a hook from a declaration known only at run time, for
     /// value-based bindings. The one `handler` serves every scope: a
     /// project hook runs its [`RunProject`], a document hook its
@@ -488,13 +506,6 @@ impl Plugin {
     /// (collection names, metadata keys, node kinds, directives, roles),
     /// or if the renderer declares anything but collections.
     pub fn setup(&self, params: &InitializeParams) -> Result<Setup, String> {
-        let decls = self.hook_decls(&params.config);
-        for (i, decl) in decls.iter().enumerate() {
-            if decls[..i].iter().any(|d| d.id == decl.id) {
-                return Err(format!("two hooks have the id `{}`", decl.id));
-            }
-            hooks::check_decl(decl)?;
-        }
         if let Some(renderer) = &self.renderer {
             hooks::check_render(&renderer.reads(), &renderer.writes())?;
         }
@@ -520,7 +531,31 @@ impl Plugin {
             }
             setup.output_prefix = prefix;
         }
+        self.check_hooks(&setup)?;
         Ok(setup)
+    }
+
+    /// Fails if the hooks declared for `setup` have duplicate ids or
+    /// malformed names, or one's id is not the one it was added with.
+    fn check_hooks(&self, setup: &Setup) -> Result<(), String> {
+        let mut ids: Vec<&str> = Vec::new();
+        for hook in &self.hooks {
+            let Some(decl) = (hook.decl)(setup) else {
+                continue;
+            };
+            if decl.id != hook.id {
+                return Err(format!(
+                    "the hook `{}` is declared with the id `{}`",
+                    hook.id, decl.id
+                ));
+            }
+            if ids.contains(&hook.id.as_str()) {
+                return Err(format!("two hooks have the id `{}`", hook.id));
+            }
+            hooks::check_decl(&decl)?;
+            ids.push(&hook.id);
+        }
+        Ok(())
     }
 
     /// The plugin's name and version.
@@ -532,23 +567,32 @@ impl Plugin {
     }
 
     /// What the plugin can do in the session `initialize` starts: its
-    /// capabilities, with the hooks declared for its config name, its
-    /// cache key and its definitions.
+    /// capabilities, with the hooks declared for its setup, its cache key
+    /// and its definitions.
     pub fn capabilities_for(&self, setup: &Setup) -> Capabilities {
         Capabilities {
             cache: self.cache_key.as_ref().and_then(|key| key(setup)),
-            hooks: self.hook_decls(&setup.params.config),
+            hooks: self.hook_decls(setup),
             defines: self.defines_for(setup),
             output_prefix: setup.output_prefix.clone(),
-            ..self.capabilities()
+            ..self.fixed_capabilities()
         }
     }
 
     /// What the plugin can do, derived from the parts it has (without a
     /// cache key or definitions, which depend on the session, and with the
-    /// hooks declared for an empty config name; see
+    /// hooks declared for a default [`Setup`]; see
     /// [`Plugin::capabilities_for`]).
     pub fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            hooks: self.hook_decls(&Setup::default()),
+            ..self.fixed_capabilities()
+        }
+    }
+
+    /// The capabilities that are the same in every session: without hooks,
+    /// definitions, a cache key and an output prefix.
+    fn fixed_capabilities(&self) -> Capabilities {
         Capabilities {
             parse: self.parser.as_ref().map(|p| ParseCapability {
                 extensions: p.extensions(),
@@ -561,17 +605,20 @@ impl Plugin {
             }),
             max_concurrency: self.max_concurrency,
             cache: None,
-            hooks: self.hook_decls(&ConfigInfo::default()),
+            hooks: Vec::new(),
             defines: Defines::default(),
             output_prefix: None,
             commands: self.commands(),
         }
     }
 
-    /// The hooks the plugin declares in a session under the config name
-    /// `config.name`, in the order they were added.
-    pub fn hook_decls(&self, config: &ConfigInfo) -> Vec<HookDecl> {
-        self.hooks.iter().map(|hook| (hook.decl)(config)).collect()
+    /// The hooks the plugin declares in the session `setup` starts, in the
+    /// order they were added.
+    pub fn hook_decls(&self, setup: &Setup) -> Vec<HookDecl> {
+        self.hooks
+            .iter()
+            .filter_map(|hook| (hook.decl)(setup))
+            .collect()
     }
 
     /// What the plugin defines in the session `setup` starts.
@@ -584,12 +631,11 @@ impl Plugin {
 
     /// The hook `id` and its declaration in the session of `ctx`.
     fn find_hook(&self, id: &str, ctx: &Context) -> PluginResult<(&HookFn, HookDecl)> {
-        let hook = self
-            .hooks
+        self.hooks
             .iter()
-            .find(|hook| hook.id == id)
-            .ok_or_else(|| PluginError::new(format!("this plugin has no hook `{id}`")))?;
-        Ok((&hook.run, (hook.decl)(ctx.config())))
+            .filter(|hook| hook.id == id)
+            .find_map(|hook| Some((&hook.run, (hook.decl)(&ctx.setup)?)))
+            .ok_or_else(|| PluginError::new(format!("this plugin has no hook `{id}`")))
     }
 
     /// Runs a document hook on one document. Fails if the plugin has no
@@ -725,12 +771,11 @@ struct Session {
 #[derive(Clone)]
 pub struct Context {
     events: Arc<dyn EventSink>,
-    project: Arc<ProjectInfo>,
     /// The site and output prefix: from `initialize`, then from
     /// `initialized`.
     session: Arc<RwLock<Session>>,
-    config: Arc<ConfigInfo>,
-    settings: Arc<Value>,
+    /// What `initialize` started the session with.
+    setup: Arc<Setup>,
     collections: Arc<Collections>,
     /// The collections the running hook (or the renderer) declares it
     /// reads.
@@ -743,9 +788,9 @@ pub struct Context {
 impl fmt::Debug for Context {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Context")
-            .field("project", &self.project)
+            .field("project", self.project())
             .field("site", &self.site())
-            .field("settings", &self.settings)
+            .field("settings", self.settings())
             .finish_non_exhaustive()
     }
 }
@@ -755,13 +800,11 @@ impl Context {
     pub fn new(events: Arc<dyn EventSink>, setup: &Setup) -> Self {
         Self {
             events,
-            project: Arc::new(setup.params.project.clone()),
             session: Arc::new(RwLock::new(Session {
                 site: Arc::new(setup.params.site.clone()),
                 output_prefix: None,
             })),
-            config: Arc::new(setup.params.config.clone()),
-            settings: Arc::new(setup.settings.clone()),
+            setup: Arc::new(setup.clone()),
             collections: Arc::default(),
             reads: Arc::new([]),
             unread: Arc::default(),
@@ -837,7 +880,7 @@ impl Context {
 
     /// The project being built: its directory, source directory and files.
     pub fn project(&self) -> &ProjectInfo {
-        &self.project
+        &self.setup.params.project
     }
 
     /// The site the project renders to: its title and base URL. Once
@@ -866,13 +909,13 @@ impl Context {
     /// Where the plugin's settings are: the project's `.config/` directory
     /// and the plugin's name in the project config.
     pub fn config(&self) -> &ConfigInfo {
-        &self.config
+        &self.setup.params.config
     }
 
     /// The plugin's settings, as its loader read them (null if none; see
     /// [`Plugin::settings`]).
     pub fn settings(&self) -> &Value {
-        &self.settings
+        &self.setup.settings
     }
 
     /// Parses `text` with the project's parser for files with `extension`
@@ -1397,7 +1440,7 @@ pub mod testing {
         };
         // Stage, then priority, as the host orders hooks; the sort is
         // stable, so declaration order decides a tie.
-        let mut decls = plugin.hook_decls(ctx.config());
+        let mut decls = plugin.hook_decls(&ctx.setup);
         decls.sort_by_key(|d| (d.stage, d.priority));
         // Collections nobody writes are delivered empty, as the host does.
         let written: Vec<String> = decls
@@ -2466,6 +2509,198 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(err.message().contains("documents"), "{err}");
+        }
+
+        /// Replaces each directive it is sent with its name.
+        struct Name;
+
+        impl RewriteDocument for Name {
+            async fn run(
+                &self,
+                document: &mut Document,
+                _out: &mut DocumentOutput<Rewrite>,
+                _ctx: &Context,
+            ) -> PluginResult<()> {
+                for node in &mut document.children {
+                    if let doctree::Node::Directive(d) = node {
+                        *node = text(&d.name);
+                    }
+                }
+                Ok(())
+            }
+        }
+
+        /// A plugin whose hook reads the directives its settings name, and
+        /// is left out if they name none.
+        fn named_in_settings() -> Plugin {
+            Plugin::new("names", "1.0.0").hook_with(
+                "names",
+                |setup| {
+                    let names = setup.settings["names"].as_array()?;
+                    Some(
+                        names
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .fold(Hook::document("names", Stage::Draft), |h, name| {
+                                h.reads_directive(name)
+                            })
+                            .writes_nodes([Kind::Text]),
+                    )
+                },
+                Name,
+            )
+        }
+
+        fn directive(name: &str) -> doctree::Node {
+            lsdocs_protocol::doctree::Directive {
+                name: name.into(),
+                ..Default::default()
+            }
+            .into()
+        }
+
+        #[tokio::test]
+        async fn hooks_follow_the_settings() {
+            let plugin = named_in_settings();
+            let setup = Setup::with_settings(
+                InitializeParams::default(),
+                json!({ "names": ["recipe", "bug"] }),
+            );
+            let hooks = plugin.capabilities_for(&setup).hooks;
+            assert_eq!(hooks.len(), 1);
+            assert_eq!(
+                hooks[0].reads,
+                [
+                    Data::Directive("recipe".into()),
+                    Data::Directive("bug".into())
+                ]
+            );
+            let page = |source: &str, name: &str| {
+                let mut doc = Document::new(source);
+                doc.children = vec![directive(name)];
+                doc
+            };
+            let ran = testing::run_hooks_in(
+                &plugin,
+                &testing::context(&setup),
+                vec![page("a.md", "bug"), page("b.md", "other")],
+            )
+            .await
+            .unwrap();
+            assert_eq!(ran[0].0.children, [text("bug")]);
+            assert_eq!(ran[1].0.children, [directive("other")], "not sent");
+        }
+
+        #[tokio::test]
+        async fn a_hook_can_be_left_out() {
+            let plugin = named_in_settings();
+            let setup = plugin.setup(&InitializeParams::default()).unwrap();
+            assert_eq!(plugin.capabilities_for(&setup).hooks, []);
+            assert_eq!(plugin.capabilities().hooks, []);
+            let err = plugin
+                .hook_document(run_doc("names"), &testing::context(&setup))
+                .await
+                .unwrap_err();
+            assert!(err.message().contains("`names`"), "{err}");
+        }
+
+        /// `declare` sees the session's settings only, so it need not take
+        /// null ones.
+        #[test]
+        fn a_session_declares_hooks_for_its_own_settings() {
+            let plugin = Plugin::new("x", "0").hook_with(
+                "h",
+                |setup| {
+                    assert!(!setup.settings.is_null(), "declared for no session");
+                    Some(Hook::document("h", Stage::Draft).writes_nodes([Kind::Text]))
+                },
+                Name,
+            );
+            let setup = Setup::with_settings(InitializeParams::default(), json!({}));
+            assert_eq!(plugin.capabilities_for(&setup).hooks.len(), 1);
+        }
+
+        /// One of two hooks with an id is left out: the other one runs.
+        #[tokio::test]
+        async fn hooks_may_share_an_id_in_different_sessions() {
+            let plugin = Plugin::new("x", "0")
+                .hook_with("h", |_| None::<Hook<Project>>, Tree)
+                .hook(
+                    Hook::document("h", Stage::Draft).writes_nodes([Kind::Text]),
+                    Name,
+                );
+            let setup = plugin.setup(&InitializeParams::default()).unwrap();
+            let mut params = run_doc("h");
+            params.document.children = vec![directive("bug")];
+            let result = plugin
+                .hook_document(params, &testing::context(&setup))
+                .await
+                .unwrap();
+            assert_eq!(result.document.unwrap().children, [text("bug")]);
+        }
+
+        /// Checked with the output prefix the session has.
+        #[test]
+        fn setup_checks_hooks_declared_for_the_prefix() {
+            let err = Plugin::new("x", "0")
+                .output_prefix(|_| Ok(Some("v1".into())))
+                .hook_with(
+                    "h",
+                    |setup| {
+                        setup.output_prefix.as_ref()?;
+                        Some(
+                            Hook::document("h", Stage::Draft)
+                                .reads_directive("a b")
+                                .writes_nodes([Kind::Text]),
+                        )
+                    },
+                    Name,
+                )
+                .setup(&InitializeParams::default())
+                .unwrap_err();
+            assert!(err.contains("a b"), "{err}");
+        }
+
+        #[test]
+        fn setup_checks_hooks_from_settings() {
+            // The declaration sees the settings the plugin's loader reads.
+            let with = |id: &'static str, plugin: Plugin| {
+                plugin
+                    .settings(|_| {
+                        Ok(config::Loaded {
+                            settings: json!({ "id": "a b" }),
+                            ..Default::default()
+                        })
+                    })
+                    .hook_with(
+                        id,
+                        |setup| {
+                            Some(
+                                Hook::document("h", Stage::Draft)
+                                    .reads_directive(setup.settings["id"].as_str()?)
+                                    .writes_nodes([Kind::Text]),
+                            )
+                        },
+                        Name,
+                    )
+                    .setup(&InitializeParams::default())
+                    .unwrap_err()
+            };
+            let malformed = with("h", Plugin::new("x", "0"));
+            assert!(malformed.contains("a b"), "{malformed}");
+            let renamed = with("other", Plugin::new("x", "0"));
+            assert!(
+                renamed.contains("`other`") && renamed.contains("`h`"),
+                "{renamed}"
+            );
+            let twice = with(
+                "h",
+                Plugin::new("x", "0").hook(
+                    Hook::document("h", Stage::Draft).writes_nodes([Kind::Text]),
+                    Name,
+                ),
+            );
+            assert!(twice.contains("two hooks have the id `h`"), "{twice}");
         }
 
         #[test]
