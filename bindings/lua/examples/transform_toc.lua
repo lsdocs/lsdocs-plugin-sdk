@@ -190,6 +190,9 @@ plugin:hook({
   local document = params.document
   local config = settings(ctx)
   local depth = config.depth or 3
+  if depth < 0 then
+    depth = 3
+  end
   local toc = entries(document.children, depth, true)
   -- The page title (a level 1 first section) is not an entry.
   for i, entry in ipairs(toc) do

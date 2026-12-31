@@ -158,6 +158,8 @@ def toc(params: dict[str, Any], ctx: Context) -> Node:
     text = (ctx.settings or {}).get(SETTINGS.format(name=ctx.config["name"]))
     settings = tomllib.loads(text) if text else {}
     depth = settings.get("depth", 3)
+    if depth < 0:
+        depth = 3
     listed = entries(document["children"], depth, True)
     # The page title (a level 1 first section) is not an entry.
     at = next((i for i, entry in enumerate(listed) if "level" in entry), None)

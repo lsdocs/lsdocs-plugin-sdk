@@ -75,6 +75,81 @@
     ]
   },
   {
+    "name": "a depth below zero is the default",
+    "depth": -1,
+    "children": [
+      {
+        "type": "section",
+        "id": "api",
+        "children": [
+          {"type": "heading", "level": 2, "children": [{"type": "text", "value": "API"}]},
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": {"title": "C", "name": "pkg.C", "kind": "class"}},
+            "children": [
+              {
+                "type": "object_target",
+                "id": "py.C",
+                "name": "py.C",
+                "kind": "class",
+                "domain": "py"
+              },
+              {
+                "type": "custom",
+                "kind": "api-body",
+                "children": [
+                  {
+                    "type": "custom",
+                    "kind": "api-item",
+                    "attrs": {"toc": {"title": "run", "name": "pkg.C.run", "kind": "method"}},
+                    "children": [{"type": "anchor", "id": "py.C.run"}]
+                  },
+                  {
+                    "type": "section",
+                    "id": "notes",
+                    "children": [
+                      {
+                        "type": "heading",
+                        "level": 3,
+                        "children": [{"type": "text", "value": "NOTES"}]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "toc": [
+      {
+        "id": "api",
+        "title": "API",
+        "level": 2,
+        "children": [
+          {
+            "id": "py.C",
+            "title": "C",
+            "name": "pkg.C",
+            "kind": "class",
+            "children": [
+              {
+                "id": "py.C.run",
+                "title": "run",
+                "name": "pkg.C.run",
+                "kind": "method",
+                "children": []
+              },
+              {"id": "notes", "title": "NOTES", "level": 3, "children": []}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
     "name": "the inline list has no items",
     "depth": 3,
     "children": [
