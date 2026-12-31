@@ -20,7 +20,7 @@ async function run({ depth, children }, inline) {
     'toc',
     { source: 'a.md', children },
     {
-      settings: { 'lsdocs/toc/settings.toml': `depth = ${depth}\ninline = ${inline}\n` },
+      settings: { 'lsdocs/toc/settings.toml': `depth = ${depth} # levels\ninline = ${inline} # a list\n` },
       config: { dir: '.', name: 'toc' },
     },
   )

@@ -153,7 +153,7 @@ const SETTINGS = 'lsdocs/{name}/settings.toml'
  * @param {string | null | undefined} text
  */
 function depthIn(text) {
-  const match = /^\s*depth\s*=\s*(\d+)\s*$/m.exec(text ?? '')
+  const match = /^\s*depth\s*=\s*(\d+)\s*(#.*)?$/m.exec(text ?? '')
   return match ? Number(match[1]) : 3
 }
 
@@ -162,7 +162,7 @@ function depthIn(text) {
  * @param {string | null | undefined} text
  */
 function inlineIn(text) {
-  return /^\s*inline\s*=\s*true\s*$/m.test(text ?? '')
+  return /^\s*inline\s*=\s*true\s*(#.*)?$/m.test(text ?? '')
 }
 
 const plugin = definePlugin({
