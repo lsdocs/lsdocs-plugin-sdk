@@ -803,4 +803,40 @@ function tests.commands_are_declared()
   end, "is not valid")
 end
 
+-- ---- the port of transform-toc ----
+
+-- Runs the hook of examples/transform_toc.lua on the cases in
+-- tests/toc/items.json (at the repository root; tests/specs.rs reads it),
+-- whose `toc` metadata, and document with `inline = true` (`inlined`), are
+-- what the Rust plugin makes of them. The specs run with the working
+-- directory at the crate.
+function tests.the_toc_port_lists_items_as_the_rust_plugin()
+  local plugin = dofile("examples/transform_toc.lua")
+  for _, case in ipairs(require("toc_items")) do
+    for _, inline in ipairs({ false, true }) do
+      local settings = ("depth = %d\ninline = %s\n"):format(case.depth, tostring(inline))
+      local result = lsdocs.call(
+        plugin,
+        "hook/document",
+        { hook = "toc", document = { source = "a.md", children = case.children } },
+        {
+          settings = { ["lsdocs/toc/settings.toml"] = settings },
+          config = { dir = ".", name = "toc" },
+        }
+      )
+      local document = result.document
+      same((document.metadata or {}).toc, case.toc, case.name)
+      if inline and case.inlined then
+        same(document.children, case.inlined, case.name .. ", inline")
+      end
+    end
+  end
+  same(plugin:capabilities().hooks[1].reads, {
+    Node.SECTION,
+    Node.HEADING,
+    Node.OBJECT_TARGET,
+    Node.ANCHOR,
+  }, "reads")
+end
+
 return tests

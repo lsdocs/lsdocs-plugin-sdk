@@ -21,7 +21,7 @@ and a ``Context``, and returns the result::
         plugin.main()
 
 A hook declares what it reads and writes, always (an empty list for
-nothing): :data:`Node` kinds, :class:`Custom` kinds, :class:`Directive`
+nothing): :class:`Node` kinds, :class:`Custom` kinds, :class:`Directive`
 and :class:`Role` syntax, :class:`Metadata` keys, :class:`Collection`
 entries and :data:`DOCUMENTS`; data items in wire form (dicts such as
 ``{"node": "heading"}``) work too. Its handler gets ``{"hook",

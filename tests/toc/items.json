@@ -1,0 +1,1910 @@
+[
+  {
+    "name": "marked nodes are listed",
+    "depth": 3,
+    "children": [
+      {
+        "type": "section",
+        "id": "api",
+        "children": [
+          {"type": "heading", "level": 2, "children": [{"type": "text", "value": "API"}]},
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": {"title": "C", "name": "pkg.C", "kind": "class"}},
+            "children": [
+              {
+                "type": "object_target",
+                "id": "py.C",
+                "name": "py.C",
+                "kind": "class",
+                "domain": "py"
+              },
+              {
+                "type": "custom",
+                "kind": "api-body",
+                "children": [
+                  {
+                    "type": "custom",
+                    "kind": "api-item",
+                    "attrs": {"toc": {"title": "run", "name": "pkg.C.run", "kind": "method"}},
+                    "children": [{"type": "anchor", "id": "py.C.run"}]
+                  },
+                  {
+                    "type": "section",
+                    "id": "notes",
+                    "children": [
+                      {
+                        "type": "heading",
+                        "level": 3,
+                        "children": [{"type": "text", "value": "NOTES"}]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "toc": [
+      {
+        "id": "api",
+        "title": "API",
+        "level": 2,
+        "children": [
+          {
+            "id": "py.C",
+            "title": "C",
+            "name": "pkg.C",
+            "kind": "class",
+            "children": [
+              {
+                "id": "py.C.run",
+                "title": "run",
+                "name": "pkg.C.run",
+                "kind": "method",
+                "children": []
+              },
+              {"id": "notes", "title": "NOTES", "level": 3, "children": []}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "a depth below zero is the default",
+    "depth": -1,
+    "children": [
+      {
+        "type": "section",
+        "id": "api",
+        "children": [
+          {"type": "heading", "level": 2, "children": [{"type": "text", "value": "API"}]},
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": {"title": "C", "name": "pkg.C", "kind": "class"}},
+            "children": [
+              {
+                "type": "object_target",
+                "id": "py.C",
+                "name": "py.C",
+                "kind": "class",
+                "domain": "py"
+              },
+              {
+                "type": "custom",
+                "kind": "api-body",
+                "children": [
+                  {
+                    "type": "custom",
+                    "kind": "api-item",
+                    "attrs": {"toc": {"title": "run", "name": "pkg.C.run", "kind": "method"}},
+                    "children": [{"type": "anchor", "id": "py.C.run"}]
+                  },
+                  {
+                    "type": "section",
+                    "id": "notes",
+                    "children": [
+                      {
+                        "type": "heading",
+                        "level": 3,
+                        "children": [{"type": "text", "value": "NOTES"}]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "toc": [
+      {
+        "id": "api",
+        "title": "API",
+        "level": 2,
+        "children": [
+          {
+            "id": "py.C",
+            "title": "C",
+            "name": "pkg.C",
+            "kind": "class",
+            "children": [
+              {
+                "id": "py.C.run",
+                "title": "run",
+                "name": "pkg.C.run",
+                "kind": "method",
+                "children": []
+              },
+              {"id": "notes", "title": "NOTES", "level": 3, "children": []}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "the inline list has no items",
+    "depth": 3,
+    "children": [
+      {
+        "type": "section",
+        "id": "top",
+        "children": [
+          {"type": "heading", "level": 1, "children": [{"type": "text", "value": "TOP"}]},
+          {
+            "type": "section",
+            "id": "api",
+            "children": [
+              {"type": "heading", "level": 2, "children": [{"type": "text", "value": "API"}]},
+              {
+                "type": "custom",
+                "kind": "api-item",
+                "attrs": {"toc": {"title": "C", "name": "pkg.C", "kind": "class"}},
+                "children": [
+                  {
+                    "type": "object_target",
+                    "id": "py.C",
+                    "name": "py.C",
+                    "kind": "class",
+                    "domain": "py"
+                  },
+                  {
+                    "type": "custom",
+                    "kind": "api-body",
+                    "children": [
+                      {
+                        "type": "custom",
+                        "kind": "api-item",
+                        "attrs": {"toc": {"title": "run", "name": "pkg.C.run", "kind": "method"}},
+                        "children": [{"type": "anchor", "id": "py.C.run"}]
+                      },
+                      {
+                        "type": "section",
+                        "id": "notes",
+                        "children": [
+                          {
+                            "type": "heading",
+                            "level": 3,
+                            "children": [{"type": "text", "value": "NOTES"}]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "toc": [
+      {
+        "id": "api",
+        "title": "API",
+        "level": 2,
+        "children": [
+          {
+            "id": "py.C",
+            "title": "C",
+            "name": "pkg.C",
+            "kind": "class",
+            "children": [
+              {
+                "id": "py.C.run",
+                "title": "run",
+                "name": "pkg.C.run",
+                "kind": "method",
+                "children": []
+              },
+              {"id": "notes", "title": "NOTES", "level": 3, "children": []}
+            ]
+          }
+        ]
+      }
+    ],
+    "inlined": [
+      {
+        "type": "section",
+        "id": "top",
+        "children": [
+          {"type": "heading", "level": 1, "children": [{"type": "text", "value": "TOP"}]},
+          {
+            "type": "custom",
+            "kind": "toc",
+            "children": [
+              {
+                "type": "list",
+                "ordered": false,
+                "children": [
+                  {
+                    "type": "list_item",
+                    "children": [
+                      {
+                        "type": "paragraph",
+                        "children": [
+                          {
+                            "type": "link",
+                            "url": "#api",
+                            "children": [{"type": "text", "value": "API"}]
+                          }
+                        ]
+                      },
+                      {
+                        "type": "list",
+                        "ordered": false,
+                        "children": [
+                          {
+                            "type": "list_item",
+                            "children": [
+                              {
+                                "type": "paragraph",
+                                "children": [
+                                  {
+                                    "type": "link",
+                                    "url": "#notes",
+                                    "children": [{"type": "text", "value": "NOTES"}]
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "id": "api",
+            "children": [
+              {"type": "heading", "level": 2, "children": [{"type": "text", "value": "API"}]},
+              {
+                "type": "custom",
+                "kind": "api-item",
+                "attrs": {"toc": {"title": "C", "name": "pkg.C", "kind": "class"}},
+                "children": [
+                  {
+                    "type": "object_target",
+                    "id": "py.C",
+                    "name": "py.C",
+                    "kind": "class",
+                    "domain": "py"
+                  },
+                  {
+                    "type": "custom",
+                    "kind": "api-body",
+                    "children": [
+                      {
+                        "type": "custom",
+                        "kind": "api-item",
+                        "attrs": {"toc": {"title": "run", "name": "pkg.C.run", "kind": "method"}},
+                        "children": [{"type": "anchor", "id": "py.C.run"}]
+                      },
+                      {
+                        "type": "section",
+                        "id": "notes",
+                        "children": [
+                          {
+                            "type": "heading",
+                            "level": 3,
+                            "children": [{"type": "text", "value": "NOTES"}]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "items in a section too deep",
+    "depth": 2,
+    "children": [
+      {
+        "type": "section",
+        "id": "a",
+        "children": [
+          {"type": "heading", "level": 2, "children": [{"type": "text", "value": "A"}]},
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": {"title": "BEFORE"}},
+            "children": [
+              {
+                "type": "object_target",
+                "id": "before",
+                "name": "before",
+                "kind": "class",
+                "domain": "py"
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "id": "deep",
+            "children": [
+              {"type": "heading", "level": 3, "children": [{"type": "text", "value": "DEEP"}]},
+              {
+                "type": "custom",
+                "kind": "api-item",
+                "attrs": {"toc": {"title": "ITEM"}},
+                "children": [
+                  {
+                    "type": "object_target",
+                    "id": "item",
+                    "name": "item",
+                    "kind": "class",
+                    "domain": "py"
+                  },
+                  {
+                    "type": "section",
+                    "id": "in-item",
+                    "children": [
+                      {
+                        "type": "heading",
+                        "level": 2,
+                        "children": [{"type": "text", "value": "IN-ITEM"}]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "section",
+                "id": "deeper",
+                "children": [
+                  {
+                    "type": "heading",
+                    "level": 4,
+                    "children": [{"type": "text", "value": "DEEPER"}]
+                  },
+                  {
+                    "type": "custom",
+                    "kind": "api-item",
+                    "attrs": {"toc": {"title": "INNER"}},
+                    "children": [
+                      {
+                        "type": "object_target",
+                        "id": "inner",
+                        "name": "inner",
+                        "kind": "class",
+                        "domain": "py"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": {"title": "AFTER"}},
+            "children": [
+              {
+                "type": "object_target",
+                "id": "after",
+                "name": "after",
+                "kind": "class",
+                "domain": "py"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "toc": [
+      {
+        "id": "a",
+        "title": "A",
+        "level": 2,
+        "children": [
+          {"id": "before", "title": "BEFORE", "children": []},
+          {"id": "item", "title": "ITEM", "children": []},
+          {"id": "inner", "title": "INNER", "children": []},
+          {"id": "after", "title": "AFTER", "children": []}
+        ]
+      }
+    ]
+  },
+  {
+    "name": "a title too deep",
+    "depth": 0,
+    "children": [
+      {
+        "type": "section",
+        "id": "top",
+        "children": [
+          {"type": "heading", "level": 1, "children": [{"type": "text", "value": "TOP"}]},
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": {"title": "A"}},
+            "children": [{"type": "object_target", "id": "a", "name": "a", "kind": "class", "domain": "py"}]
+          },
+          {
+            "type": "section",
+            "id": "b",
+            "children": [
+              {"type": "heading", "level": 2, "children": [{"type": "text", "value": "B"}]},
+              {
+                "type": "custom",
+                "kind": "api-item",
+                "attrs": {"toc": {"title": "C"}},
+                "children": [
+                  {
+                    "type": "object_target",
+                    "id": "c",
+                    "name": "c",
+                    "kind": "class",
+                    "domain": "py"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "custom",
+        "kind": "api-item",
+        "attrs": {"toc": {"title": "D"}},
+        "children": [{"type": "object_target", "id": "d", "name": "d", "kind": "class", "domain": "py"}]
+      }
+    ],
+    "toc": [
+      {"id": "a", "title": "A", "children": []},
+      {"id": "c", "title": "C", "children": []},
+      {"id": "d", "title": "D", "children": []}
+    ]
+  },
+  {
+    "name": "a marked node without an anchor",
+    "depth": 3,
+    "children": [
+      {
+        "type": "section",
+        "id": "a",
+        "children": [
+          {"type": "heading", "level": 2, "children": [{"type": "text", "value": "A"}]},
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": {"title": "Again"}},
+            "children": [
+              {
+                "type": "custom",
+                "kind": "api-item",
+                "attrs": {"toc": {"title": "B"}},
+                "children": [
+                  {
+                    "type": "object_target",
+                    "id": "b",
+                    "name": "b",
+                    "kind": "class",
+                    "domain": "py"
+                  }
+                ]
+              },
+              {
+                "type": "custom",
+                "kind": "api-item",
+                "attrs": {"toc": {"title": "C"}},
+                "children": [
+                  {
+                    "type": "object_target",
+                    "id": "c",
+                    "name": "c",
+                    "kind": "class",
+                    "domain": "py"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": {"title": "Late"}},
+            "children": [
+              {"type": "paragraph", "children": [{"type": "text", "value": "first"}]},
+              {
+                "type": "object_target",
+                "id": "late",
+                "name": "late",
+                "kind": "class",
+                "domain": "py"
+              },
+              {
+                "type": "custom",
+                "kind": "api-item",
+                "attrs": {"toc": {"title": "D"}},
+                "children": [
+                  {
+                    "type": "object_target",
+                    "id": "d",
+                    "name": "d",
+                    "kind": "class",
+                    "domain": "py"
+                  }
+                ]
+              },
+              {
+                "type": "section",
+                "id": "e",
+                "children": [{"type": "heading", "level": 3, "children": [{"type": "text", "value": "E"}]}]
+              }
+            ]
+          },
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": {"title": "Empty"}},
+            "children": []
+          }
+        ]
+      }
+    ],
+    "toc": [
+      {
+        "id": "a",
+        "title": "A",
+        "level": 2,
+        "children": [
+          {"id": "b", "title": "B", "children": []},
+          {"id": "c", "title": "C", "children": []},
+          {"id": "d", "title": "D", "children": []},
+          {"id": "e", "title": "E", "level": 3, "children": []}
+        ]
+      }
+    ]
+  },
+  {
+    "name": "a toc attribute that is none",
+    "depth": 3,
+    "children": [
+      {
+        "type": "section",
+        "id": "a",
+        "children": [
+          {"type": "heading", "level": 2, "children": [{"type": "text", "value": "A"}]},
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": true},
+            "children": [
+              {"type": "object_target", "id": "x0", "name": "x0", "kind": "class", "domain": "py"},
+              {
+                "type": "custom",
+                "kind": "api-item",
+                "attrs": {"toc": {"title": "B0"}},
+                "children": [
+                  {
+                    "type": "object_target",
+                    "id": "b0",
+                    "name": "b0",
+                    "kind": "class",
+                    "domain": "py"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": false},
+            "children": [
+              {"type": "object_target", "id": "x1", "name": "x1", "kind": "class", "domain": "py"},
+              {
+                "type": "custom",
+                "kind": "api-item",
+                "attrs": {"toc": {"title": "B1"}},
+                "children": [
+                  {
+                    "type": "object_target",
+                    "id": "b1",
+                    "name": "b1",
+                    "kind": "class",
+                    "domain": "py"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": {}},
+            "children": [
+              {"type": "object_target", "id": "x2", "name": "x2", "kind": "class", "domain": "py"},
+              {
+                "type": "custom",
+                "kind": "api-item",
+                "attrs": {"toc": {"title": "B2"}},
+                "children": [
+                  {
+                    "type": "object_target",
+                    "id": "b2",
+                    "name": "b2",
+                    "kind": "class",
+                    "domain": "py"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": {"title": 3}},
+            "children": [
+              {"type": "object_target", "id": "x3", "name": "x3", "kind": "class", "domain": "py"},
+              {
+                "type": "custom",
+                "kind": "api-item",
+                "attrs": {"toc": {"title": "B3"}},
+                "children": [
+                  {
+                    "type": "object_target",
+                    "id": "b3",
+                    "name": "b3",
+                    "kind": "class",
+                    "domain": "py"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": {"title": true}},
+            "children": [
+              {"type": "object_target", "id": "x4", "name": "x4", "kind": "class", "domain": "py"},
+              {
+                "type": "custom",
+                "kind": "api-item",
+                "attrs": {"toc": {"title": "B4"}},
+                "children": [
+                  {
+                    "type": "object_target",
+                    "id": "b4",
+                    "name": "b4",
+                    "kind": "class",
+                    "domain": "py"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": {"title": null}},
+            "children": [
+              {"type": "object_target", "id": "x5", "name": "x5", "kind": "class", "domain": "py"},
+              {
+                "type": "custom",
+                "kind": "api-item",
+                "attrs": {"toc": {"title": "B5"}},
+                "children": [
+                  {
+                    "type": "object_target",
+                    "id": "b5",
+                    "name": "b5",
+                    "kind": "class",
+                    "domain": "py"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": {"title": ["T"]}},
+            "children": [
+              {"type": "object_target", "id": "x6", "name": "x6", "kind": "class", "domain": "py"},
+              {
+                "type": "custom",
+                "kind": "api-item",
+                "attrs": {"toc": {"title": "B6"}},
+                "children": [
+                  {
+                    "type": "object_target",
+                    "id": "b6",
+                    "name": "b6",
+                    "kind": "class",
+                    "domain": "py"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": {"name": "pkg.T", "kind": "class"}},
+            "children": [
+              {"type": "object_target", "id": "x7", "name": "x7", "kind": "class", "domain": "py"},
+              {
+                "type": "custom",
+                "kind": "api-item",
+                "attrs": {"toc": {"title": "B7"}},
+                "children": [
+                  {
+                    "type": "object_target",
+                    "id": "b7",
+                    "name": "b7",
+                    "kind": "class",
+                    "domain": "py"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": "title"},
+            "children": [
+              {"type": "object_target", "id": "x8", "name": "x8", "kind": "class", "domain": "py"},
+              {
+                "type": "custom",
+                "kind": "api-item",
+                "attrs": {"toc": {"title": "B8"}},
+                "children": [
+                  {
+                    "type": "object_target",
+                    "id": "b8",
+                    "name": "b8",
+                    "kind": "class",
+                    "domain": "py"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": 7},
+            "children": [
+              {"type": "object_target", "id": "x9", "name": "x9", "kind": "class", "domain": "py"},
+              {
+                "type": "custom",
+                "kind": "api-item",
+                "attrs": {"toc": {"title": "B9"}},
+                "children": [
+                  {
+                    "type": "object_target",
+                    "id": "b9",
+                    "name": "b9",
+                    "kind": "class",
+                    "domain": "py"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": ["title"]},
+            "children": [
+              {
+                "type": "object_target",
+                "id": "x10",
+                "name": "x10",
+                "kind": "class",
+                "domain": "py"
+              },
+              {
+                "type": "custom",
+                "kind": "api-item",
+                "attrs": {"toc": {"title": "B10"}},
+                "children": [
+                  {
+                    "type": "object_target",
+                    "id": "b10",
+                    "name": "b10",
+                    "kind": "class",
+                    "domain": "py"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": null, "other": 1},
+            "children": [
+              {
+                "type": "object_target",
+                "id": "x11",
+                "name": "x11",
+                "kind": "class",
+                "domain": "py"
+              },
+              {
+                "type": "custom",
+                "kind": "api-item",
+                "attrs": {"toc": {"title": "B11"}},
+                "children": [
+                  {
+                    "type": "object_target",
+                    "id": "b11",
+                    "name": "b11",
+                    "kind": "class",
+                    "domain": "py"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "toc": [
+      {
+        "id": "a",
+        "title": "A",
+        "level": 2,
+        "children": [
+          {"id": "b0", "title": "B0", "children": []},
+          {"id": "b1", "title": "B1", "children": []},
+          {"id": "b2", "title": "B2", "children": []},
+          {"id": "b3", "title": "B3", "children": []},
+          {"id": "b4", "title": "B4", "children": []},
+          {"id": "b5", "title": "B5", "children": []},
+          {"id": "b6", "title": "B6", "children": []},
+          {"id": "b7", "title": "B7", "children": []},
+          {"id": "b8", "title": "B8", "children": []},
+          {"id": "b9", "title": "B9", "children": []},
+          {"id": "b10", "title": "B10", "children": []},
+          {"id": "b11", "title": "B11", "children": []}
+        ]
+      }
+    ]
+  },
+  {
+    "name": "a name or kind that is no string",
+    "depth": 3,
+    "children": [
+      {
+        "type": "section",
+        "id": "a",
+        "children": [
+          {"type": "heading", "level": 2, "children": [{"type": "text", "value": "A"}]},
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": {"title": "B", "name": 3, "kind": "class"}},
+            "children": [{"type": "object_target", "id": "b", "name": "b", "kind": "class", "domain": "py"}]
+          },
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": {"title": "C", "name": "pkg.C", "kind": true}},
+            "children": [{"type": "object_target", "id": "c", "name": "c", "kind": "class", "domain": "py"}]
+          },
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": {"id": "other", "title": "D", "name": null, "kind": ["class"], "level": 1}},
+            "children": [{"type": "object_target", "id": "d", "name": "d", "kind": "class", "domain": "py"}]
+          },
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": {"title": "E", "name": "", "kind": ""}},
+            "children": [{"type": "object_target", "id": "e", "name": "e", "kind": "class", "domain": "py"}]
+          }
+        ]
+      }
+    ],
+    "toc": [
+      {
+        "id": "a",
+        "title": "A",
+        "level": 2,
+        "children": [
+          {"id": "b", "title": "B", "kind": "class", "children": []},
+          {"id": "c", "title": "C", "name": "pkg.C", "children": []},
+          {"id": "d", "title": "D", "children": []},
+          {"id": "e", "title": "E", "name": "", "kind": "", "children": []}
+        ]
+      }
+    ]
+  },
+  {
+    "name": "an empty title is a title",
+    "depth": 3,
+    "children": [
+      {
+        "type": "custom",
+        "kind": "api-item",
+        "attrs": {"toc": {"title": ""}},
+        "children": [
+          {"type": "object_target", "id": "a", "name": "a", "kind": "class", "domain": "py"},
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": {"title": "B"}},
+            "children": [{"type": "object_target", "id": "b", "name": "b", "kind": "class", "domain": "py"}]
+          }
+        ]
+      },
+      {
+        "type": "custom",
+        "kind": "api-item",
+        "attrs": {"toc": {"title": "C"}},
+        "children": [{"type": "anchor", "id": ""}]
+      }
+    ],
+    "toc": [
+      {"id": "a", "title": "", "children": [{"id": "b", "title": "B", "children": []}]},
+      {"id": "", "title": "C", "children": []}
+    ]
+  },
+  {
+    "name": "a page of items only",
+    "depth": 3,
+    "children": [
+      {
+        "type": "custom",
+        "kind": "api-item",
+        "attrs": {"toc": {"title": "A"}},
+        "children": [
+          {"type": "object_target", "id": "a", "name": "a", "kind": "class", "domain": "py"},
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": {"title": "B"}},
+            "children": [{"type": "object_target", "id": "b", "name": "b", "kind": "class", "domain": "py"}]
+          }
+        ]
+      },
+      {
+        "type": "custom",
+        "kind": "api-item",
+        "attrs": {"toc": {"title": "C"}},
+        "children": [{"type": "object_target", "id": "c", "name": "c", "kind": "class", "domain": "py"}]
+      }
+    ],
+    "toc": [
+      {"id": "a", "title": "A", "children": [{"id": "b", "title": "B", "children": []}]},
+      {"id": "c", "title": "C", "children": []}
+    ],
+    "inlined": [
+      {
+        "type": "custom",
+        "kind": "api-item",
+        "attrs": {"toc": {"title": "A"}},
+        "children": [
+          {"type": "object_target", "id": "a", "name": "a", "kind": "class", "domain": "py"},
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": {"title": "B"}},
+            "children": [{"type": "object_target", "id": "b", "name": "b", "kind": "class", "domain": "py"}]
+          }
+        ]
+      },
+      {
+        "type": "custom",
+        "kind": "api-item",
+        "attrs": {"toc": {"title": "C"}},
+        "children": [{"type": "object_target", "id": "c", "name": "c", "kind": "class", "domain": "py"}]
+      }
+    ]
+  },
+  {
+    "name": "an item before the title",
+    "depth": 3,
+    "children": [
+      {
+        "type": "custom",
+        "kind": "api-item",
+        "attrs": {"toc": {"title": "ITEM"}},
+        "children": [{"type": "object_target", "id": "item", "name": "item", "kind": "class", "domain": "py"}]
+      },
+      {
+        "type": "section",
+        "id": "top",
+        "children": [
+          {"type": "heading", "level": 1, "children": [{"type": "text", "value": "TOP"}]},
+          {
+            "type": "section",
+            "id": "a",
+            "children": [{"type": "heading", "level": 2, "children": [{"type": "text", "value": "A"}]}]
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "id": "later",
+        "children": [
+          {"type": "heading", "level": 1, "children": [{"type": "text", "value": "LATER"}]},
+          {
+            "type": "section",
+            "id": "b",
+            "children": [{"type": "heading", "level": 2, "children": [{"type": "text", "value": "B"}]}]
+          }
+        ]
+      }
+    ],
+    "toc": [
+      {"id": "item", "title": "ITEM", "children": []},
+      {"id": "a", "title": "A", "level": 2, "children": []},
+      {
+        "id": "later",
+        "title": "LATER",
+        "level": 1,
+        "children": [{"id": "b", "title": "B", "level": 2, "children": []}]
+      }
+    ],
+    "inlined": [
+      {
+        "type": "custom",
+        "kind": "api-item",
+        "attrs": {"toc": {"title": "ITEM"}},
+        "children": [{"type": "object_target", "id": "item", "name": "item", "kind": "class", "domain": "py"}]
+      },
+      {
+        "type": "section",
+        "id": "top",
+        "children": [
+          {"type": "heading", "level": 1, "children": [{"type": "text", "value": "TOP"}]},
+          {
+            "type": "custom",
+            "kind": "toc",
+            "children": [
+              {
+                "type": "list",
+                "ordered": false,
+                "children": [
+                  {
+                    "type": "list_item",
+                    "children": [
+                      {
+                        "type": "paragraph",
+                        "children": [
+                          {
+                            "type": "link",
+                            "url": "#a",
+                            "children": [{"type": "text", "value": "A"}]
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "list_item",
+                    "children": [
+                      {
+                        "type": "paragraph",
+                        "children": [
+                          {
+                            "type": "link",
+                            "url": "#later",
+                            "children": [{"type": "text", "value": "LATER"}]
+                          }
+                        ]
+                      },
+                      {
+                        "type": "list",
+                        "ordered": false,
+                        "children": [
+                          {
+                            "type": "list_item",
+                            "children": [
+                              {
+                                "type": "paragraph",
+                                "children": [
+                                  {
+                                    "type": "link",
+                                    "url": "#b",
+                                    "children": [{"type": "text", "value": "B"}]
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "id": "a",
+            "children": [{"type": "heading", "level": 2, "children": [{"type": "text", "value": "A"}]}]
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "id": "later",
+        "children": [
+          {"type": "heading", "level": 1, "children": [{"type": "text", "value": "LATER"}]},
+          {
+            "type": "section",
+            "id": "b",
+            "children": [{"type": "heading", "level": 2, "children": [{"type": "text", "value": "B"}]}]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "an item before a section that is no title",
+    "depth": 3,
+    "children": [
+      {
+        "type": "custom",
+        "kind": "api-item",
+        "attrs": {"toc": {"title": "ITEM"}},
+        "children": [{"type": "object_target", "id": "item", "name": "item", "kind": "class", "domain": "py"}]
+      },
+      {
+        "type": "section",
+        "id": "a",
+        "children": [
+          {"type": "heading", "level": 2, "children": [{"type": "text", "value": "A"}]},
+          {
+            "type": "section",
+            "id": "b",
+            "children": [{"type": "heading", "level": 3, "children": [{"type": "text", "value": "B"}]}]
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "id": "c",
+        "children": [{"type": "heading", "level": 1, "children": [{"type": "text", "value": "C"}]}]
+      }
+    ],
+    "toc": [
+      {"id": "item", "title": "ITEM", "children": []},
+      {
+        "id": "a",
+        "title": "A",
+        "level": 2,
+        "children": [{"id": "b", "title": "B", "level": 3, "children": []}]
+      },
+      {"id": "c", "title": "C", "level": 1, "children": []}
+    ]
+  },
+  {
+    "name": "a title inside an item",
+    "depth": 3,
+    "children": [
+      {
+        "type": "custom",
+        "kind": "api-item",
+        "attrs": {"toc": {"title": "ITEM"}},
+        "children": [
+          {"type": "object_target", "id": "item", "name": "item", "kind": "class", "domain": "py"},
+          {
+            "type": "section",
+            "id": "inner",
+            "children": [{"type": "heading", "level": 1, "children": [{"type": "text", "value": "INNER"}]}]
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "id": "top",
+        "children": [
+          {"type": "heading", "level": 1, "children": [{"type": "text", "value": "TOP"}]},
+          {
+            "type": "section",
+            "id": "a",
+            "children": [{"type": "heading", "level": 2, "children": [{"type": "text", "value": "A"}]}]
+          }
+        ]
+      }
+    ],
+    "toc": [
+      {
+        "id": "item",
+        "title": "ITEM",
+        "children": [{"id": "inner", "title": "INNER", "level": 1, "children": []}]
+      },
+      {"id": "a", "title": "A", "level": 2, "children": []}
+    ]
+  },
+  {
+    "name": "a title of items only",
+    "depth": 3,
+    "children": [
+      {
+        "type": "section",
+        "id": "top",
+        "children": [
+          {"type": "heading", "level": 1, "children": [{"type": "text", "value": "TOP"}]},
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": {"title": "A"}},
+            "children": [{"type": "object_target", "id": "a", "name": "a", "kind": "class", "domain": "py"}]
+          }
+        ]
+      }
+    ],
+    "toc": [{"id": "a", "title": "A", "children": []}]
+  },
+  {
+    "name": "a section without an id or a heading",
+    "depth": 3,
+    "children": [
+      {
+        "type": "section",
+        "id": "top",
+        "children": [
+          {"type": "heading", "level": 1, "children": [{"type": "text", "value": "TOP"}]},
+          {
+            "type": "section",
+            "children": [
+              {"type": "heading", "level": 2, "children": [{"type": "text", "value": "X"}]},
+              {
+                "type": "custom",
+                "kind": "api-item",
+                "attrs": {"toc": {"title": "B"}},
+                "children": [
+                  {
+                    "type": "object_target",
+                    "id": "b",
+                    "name": "b",
+                    "kind": "class",
+                    "domain": "py"
+                  }
+                ]
+              },
+              {
+                "type": "section",
+                "id": "hidden",
+                "children": [
+                  {
+                    "type": "heading",
+                    "level": 2,
+                    "children": [{"type": "text", "value": "HIDDEN"}]
+                  },
+                  {
+                    "type": "custom",
+                    "kind": "api-item",
+                    "attrs": {"toc": {"title": "C"}},
+                    "children": [
+                      {
+                        "type": "object_target",
+                        "id": "c",
+                        "name": "c",
+                        "kind": "class",
+                        "domain": "py"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "id": "y",
+            "children": [
+              {
+                "type": "custom",
+                "kind": "api-item",
+                "attrs": {"toc": {"title": "D"}},
+                "children": [
+                  {
+                    "type": "object_target",
+                    "id": "d",
+                    "name": "d",
+                    "kind": "class",
+                    "domain": "py"
+                  }
+                ]
+              },
+              {
+                "type": "section",
+                "id": "hidden-too",
+                "children": [
+                  {
+                    "type": "heading",
+                    "level": 2,
+                    "children": [{"type": "text", "value": "HIDDEN-TOO"}]
+                  },
+                  {
+                    "type": "custom",
+                    "kind": "api-item",
+                    "attrs": {"toc": {"title": "E"}},
+                    "children": [
+                      {
+                        "type": "object_target",
+                        "id": "e",
+                        "name": "e",
+                        "kind": "class",
+                        "domain": "py"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "id": "z",
+            "children": [
+              {"type": "paragraph", "children": [{"type": "text", "value": "first"}]},
+              {"type": "heading", "level": 2, "children": [{"type": "text", "value": "LAST"}]},
+              {
+                "type": "custom",
+                "kind": "api-item",
+                "attrs": {"toc": {"title": "F"}},
+                "children": [
+                  {
+                    "type": "object_target",
+                    "id": "f",
+                    "name": "f",
+                    "kind": "class",
+                    "domain": "py"
+                  }
+                ]
+              }
+            ]
+          },
+          {"type": "section", "id": "empty", "children": []},
+          {
+            "type": "section",
+            "id": "a",
+            "children": [{"type": "heading", "level": 2, "children": [{"type": "text", "value": "A"}]}]
+          }
+        ]
+      }
+    ],
+    "toc": [
+      {"id": "b", "title": "B", "children": []},
+      {"id": "c", "title": "C", "children": []},
+      {"id": "d", "title": "D", "children": []},
+      {"id": "e", "title": "E", "children": []},
+      {"id": "f", "title": "F", "children": []},
+      {"id": "a", "title": "A", "level": 2, "children": []}
+    ]
+  },
+  {
+    "name": "items in other nodes",
+    "depth": 3,
+    "children": [
+      {
+        "type": "section",
+        "id": "top",
+        "children": [
+          {"type": "heading", "level": 1, "children": [{"type": "text", "value": "TOP"}]},
+          {
+            "type": "section",
+            "id": "a",
+            "children": [
+              {"type": "heading", "level": 2, "children": [{"type": "text", "value": "A"}]},
+              {
+                "type": "block_quote",
+                "children": [
+                  {
+                    "type": "section",
+                    "id": "quoted",
+                    "children": [
+                      {
+                        "type": "heading",
+                        "level": 3,
+                        "children": [{"type": "text", "value": "QUOTED"}]
+                      },
+                      {
+                        "type": "custom",
+                        "kind": "api-item",
+                        "attrs": {"toc": {"title": "B"}},
+                        "children": [
+                          {
+                            "type": "object_target",
+                            "id": "b",
+                            "name": "b",
+                            "kind": "class",
+                            "domain": "py"
+                          },
+                          {
+                            "type": "custom",
+                            "kind": "api-item",
+                            "attrs": {"toc": {"title": "C"}},
+                            "children": [
+                              {
+                                "type": "object_target",
+                                "id": "c",
+                                "name": "c",
+                                "kind": "class",
+                                "domain": "py"
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "custom",
+                    "kind": "api-item",
+                    "attrs": {"toc": {"title": "D"}},
+                    "children": [
+                      {
+                        "type": "object_target",
+                        "id": "d",
+                        "name": "d",
+                        "kind": "class",
+                        "domain": "py"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "admonition",
+                "kind": "note",
+                "children": [
+                  {
+                    "type": "custom",
+                    "kind": "api-item",
+                    "children": [
+                      {
+                        "type": "section",
+                        "id": "noted",
+                        "children": [
+                          {
+                            "type": "heading",
+                            "level": 3,
+                            "children": [{"type": "text", "value": "NOTED"}]
+                          }
+                        ]
+                      },
+                      {
+                        "type": "custom",
+                        "kind": "api-item",
+                        "attrs": {"toc": {"title": "E"}},
+                        "children": [
+                          {
+                            "type": "object_target",
+                            "id": "e",
+                            "name": "e",
+                            "kind": "class",
+                            "domain": "py"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list",
+                "children": [
+                  {
+                    "type": "list_item",
+                    "children": [
+                      {
+                        "type": "custom",
+                        "kind": "api-item",
+                        "attrs": {"toc": {"title": "F"}},
+                        "children": [
+                          {
+                            "type": "object_target",
+                            "id": "f",
+                            "name": "f",
+                            "kind": "class",
+                            "domain": "py"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "table",
+                "children": [
+                  {
+                    "type": "table_row",
+                    "children": [
+                      {
+                        "type": "table_cell",
+                        "children": [
+                          {
+                            "type": "custom",
+                            "kind": "api-item",
+                            "attrs": {"toc": {"title": "G"}},
+                            "children": [
+                              {
+                                "type": "object_target",
+                                "id": "g",
+                                "name": "g",
+                                "kind": "class",
+                                "domain": "py"
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "definition_list",
+                "children": [
+                  {"type": "definition_term", "children": [{"type": "text", "value": "t"}]},
+                  {
+                    "type": "definition_description",
+                    "children": [
+                      {
+                        "type": "custom",
+                        "kind": "api-item",
+                        "attrs": {"toc": {"title": "H"}},
+                        "children": [
+                          {
+                            "type": "object_target",
+                            "id": "h",
+                            "name": "h",
+                            "kind": "class",
+                            "domain": "py"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "id": "i",
+            "children": [{"type": "heading", "level": 2, "children": [{"type": "text", "value": "I"}]}]
+          }
+        ]
+      }
+    ],
+    "toc": [
+      {
+        "id": "a",
+        "title": "A",
+        "level": 2,
+        "children": [
+          {"id": "b", "title": "B", "children": [{"id": "c", "title": "C", "children": []}]},
+          {"id": "d", "title": "D", "children": []},
+          {"id": "e", "title": "E", "children": []},
+          {"id": "f", "title": "F", "children": []},
+          {"id": "g", "title": "G", "children": []},
+          {"id": "h", "title": "H", "children": []}
+        ]
+      },
+      {"id": "i", "title": "I", "level": 2, "children": []}
+    ]
+  },
+  {
+    "name": "sections in items are as deep as their headings",
+    "depth": 3,
+    "children": [
+      {
+        "type": "custom",
+        "kind": "api-item",
+        "attrs": {"toc": {"title": "A"}},
+        "children": [
+          {"type": "object_target", "id": "a", "name": "a", "kind": "class", "domain": "py"},
+          {
+            "type": "section",
+            "id": "b",
+            "children": [
+              {"type": "heading", "level": 2, "children": [{"type": "text", "value": "B"}]},
+              {
+                "type": "custom",
+                "kind": "api-item",
+                "attrs": {"toc": {"title": "C"}},
+                "children": [
+                  {
+                    "type": "object_target",
+                    "id": "c",
+                    "name": "c",
+                    "kind": "class",
+                    "domain": "py"
+                  },
+                  {
+                    "type": "section",
+                    "id": "d",
+                    "children": [
+                      {
+                        "type": "heading",
+                        "level": 3,
+                        "children": [{"type": "text", "value": "D"}]
+                      },
+                      {
+                        "type": "section",
+                        "id": "e",
+                        "children": [
+                          {
+                            "type": "heading",
+                            "level": 4,
+                            "children": [{"type": "text", "value": "E"}]
+                          },
+                          {
+                            "type": "custom",
+                            "kind": "api-item",
+                            "attrs": {"toc": {"title": "F"}},
+                            "children": [
+                              {
+                                "type": "object_target",
+                                "id": "f",
+                                "name": "f",
+                                "kind": "class",
+                                "domain": "py"
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "id": "g",
+            "children": [{"type": "heading", "level": 4, "children": [{"type": "text", "value": "G"}]}]
+          }
+        ]
+      }
+    ],
+    "toc": [
+      {
+        "id": "a",
+        "title": "A",
+        "children": [
+          {
+            "id": "b",
+            "title": "B",
+            "level": 2,
+            "children": [
+              {
+                "id": "c",
+                "title": "C",
+                "children": [
+                  {
+                    "id": "d",
+                    "title": "D",
+                    "level": 3,
+                    "children": [{"id": "f", "title": "F", "children": []}]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "sections only",
+    "depth": 3,
+    "children": [
+      {
+        "type": "section",
+        "id": "top",
+        "children": [
+          {"type": "heading", "level": 1, "children": [{"type": "text", "value": "TOP"}]},
+          {
+            "type": "section",
+            "id": "a",
+            "children": [
+              {
+                "type": "heading",
+                "level": 2,
+                "children": [
+                  {"type": "text", "value": "The "},
+                  {"type": "inline_code", "value": "run"},
+                  {"type": "emphasis", "children": [{"type": "text", "value": " of"}]},
+                  {"type": "image", "url": "i.png", "alt": " it"},
+                  {"type": "image", "url": "j.png"}
+                ]
+              }
+            ]
+          },
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "children": [
+              {
+                "type": "section",
+                "id": "b",
+                "children": [
+                  {"type": "heading", "level": 2, "children": [{"type": "text", "value": "B"}]},
+                  {
+                    "type": "section",
+                    "id": "c",
+                    "children": [
+                      {
+                        "type": "heading",
+                        "level": 3,
+                        "children": [{"type": "text", "value": "C"}]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "id": "d",
+        "children": [{"type": "heading", "level": 1, "children": [{"type": "text", "value": "D"}]}]
+      }
+    ],
+    "toc": [
+      {"id": "a", "title": "The run of it", "level": 2, "children": []},
+      {
+        "id": "b",
+        "title": "B",
+        "level": 2,
+        "children": [{"id": "c", "title": "C", "level": 3, "children": []}]
+      },
+      {"id": "d", "title": "D", "level": 1, "children": []}
+    ]
+  },
+  {
+    "name": "nothing to list",
+    "depth": 3,
+    "children": [
+      {
+        "type": "section",
+        "id": "top",
+        "children": [
+          {"type": "heading", "level": 1, "children": [{"type": "text", "value": "TOP"}]},
+          {"type": "paragraph", "children": [{"type": "text", "value": "x"}]},
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "children": [{"type": "paragraph", "children": [{"type": "text", "value": "y"}]}]
+          }
+        ]
+      }
+    ],
+    "toc": null
+  },
+  {
+    "name": "the inline list in a section without children",
+    "depth": 3,
+    "children": [
+      {"type": "section", "id": "empty", "children": []},
+      {
+        "type": "section",
+        "id": "top",
+        "children": [{"type": "heading", "level": 1, "children": [{"type": "text", "value": "TOP"}]}]
+      },
+      {
+        "type": "section",
+        "id": "a",
+        "children": [
+          {"type": "heading", "level": 2, "children": [{"type": "text", "value": "A"}]},
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": {"title": "B"}},
+            "children": [{"type": "object_target", "id": "b", "name": "b", "kind": "class", "domain": "py"}]
+          }
+        ]
+      }
+    ],
+    "toc": [
+      {
+        "id": "a",
+        "title": "A",
+        "level": 2,
+        "children": [{"id": "b", "title": "B", "children": []}]
+      }
+    ],
+    "inlined": [
+      {
+        "type": "section",
+        "id": "empty",
+        "children": [
+          {
+            "type": "custom",
+            "kind": "toc",
+            "children": [
+              {
+                "type": "list",
+                "ordered": false,
+                "children": [
+                  {
+                    "type": "list_item",
+                    "children": [
+                      {
+                        "type": "paragraph",
+                        "children": [
+                          {
+                            "type": "link",
+                            "url": "#a",
+                            "children": [{"type": "text", "value": "A"}]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "id": "top",
+        "children": [{"type": "heading", "level": 1, "children": [{"type": "text", "value": "TOP"}]}]
+      },
+      {
+        "type": "section",
+        "id": "a",
+        "children": [
+          {"type": "heading", "level": 2, "children": [{"type": "text", "value": "A"}]},
+          {
+            "type": "custom",
+            "kind": "api-item",
+            "attrs": {"toc": {"title": "B"}},
+            "children": [{"type": "object_target", "id": "b", "name": "b", "kind": "class", "domain": "py"}]
+          }
+        ]
+      }
+    ]
+  }
+]
