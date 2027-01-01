@@ -33,6 +33,11 @@
  * `content` is `{ bytes }` or a file it wrote to its stash
  * (`ctx.stash.write(path, data)`).
  *
+ * A build makes one format or more (HTML, PDF, ...), and the hooks run for
+ * each of them. What a hook does is the same for all unless it reads
+ * `FORMAT`: `ctx.format` is then the one it runs for, `{ name, markup }`. A
+ * hook with `formats: ['html']` runs only for those.
+ *
  * Shorthand results: `parse` may return just the document, `render` a string
  * or bytes (taken as `output`). The protocol itself is handled in Rust.
  */
@@ -43,13 +48,18 @@ const LEVELS = new Set(['error', 'warn', 'info', 'debug', 'trace'])
 
 /** Builds the context passed to handlers; events are recorded in `events`. */
 function makeContext(input, events) {
-  const { project, site, settings, config, collections, unread = [], stash } = input
+  const { project, site, settings, config, collections, unread = [], stash, format, drawnFiles = [] } = input
   return {
     project,
     site,
     settings,
     config,
     stash: makeStash(stash ?? null),
+    drawnFiles,
+    get format() {
+      if (format) return format
+      throw new Error('the hook does not declare that it reads the format (FORMAT in its `reads`)')
+    },
     log(level, message) {
       if (!LEVELS.has(level)) {
         throw new Error(`unknown log level ${JSON.stringify(level)}`)
@@ -221,6 +231,8 @@ class Collection {
 const ALL_NODES = Object.freeze({ node: '*' })
 /** The set of documents itself (a project hook that generates documents). */
 const DOCUMENTS = Object.freeze({ documents: Object.freeze({}) })
+/** The format the hook runs for (as a read), for `ctx.format`. */
+const FORMAT = Object.freeze({ format: Object.freeze({}) })
 const shapes = JSON.parse(native.hostShapes())
 /** The host's collection of rendered pages: `{ source, path, metadata }`. */
 const PAGES = new Collection('pages', shapes.pages)
@@ -232,7 +244,7 @@ function dataList(items, what) {
   if (items === undefined) return undefined
   if (!Array.isArray(items) || items.some((item) => item === null || typeof item !== 'object')) {
     throw new TypeError(
-      `${what} is a list of Node kinds, custom(), directive(), role(), metadata(), Collection, ALL_NODES and DOCUMENTS`,
+      `${what} is a list of Node kinds, custom(), directive(), role(), metadata(), Collection, ALL_NODES, DOCUMENTS and FORMAT`,
     )
   }
   return items.map((item) => ({ ...item }))
@@ -258,17 +270,17 @@ class Plugin {
       }
     }
     if (definition.render) {
-      const [handler, { formats, reads = [], writes = [] }] = split(definition.render, 'render')
+      const [handler, { formats, reads = [], writes = [], draws = [] }] = split(definition.render, 'render')
       if (!Array.isArray(formats)) throw new TypeError('render.formats is required')
       const [r, w] = [JSON.stringify(dataList(reads, 'reads')), JSON.stringify(dataList(writes, 'writes'))]
-      checked(() => this.native.setRender(formats, wrap(handler), r, w))
+      checked(() => this.native.setRender(JSON.stringify(formats), wrap(handler), r, w, draws))
     }
   }
 
   /**
    * Declares a hook: `id` is unique within the plugin. `reads` and `writes`
    * list what it reads and writes (`Node` kinds, `custom()`, `directive()`,
-   * `role()`, `metadata()`, `Collection`s, `ALL_NODES`, `DOCUMENTS`); both
+   * `role()`, `metadata()`, `Collection`s, `ALL_NODES`, `DOCUMENTS`, `FORMAT`); both
    * are required (`[]` for nothing). A document hook that writes a node
    * kind is a rewrite hook. A document hook is only sent documents
    * containing a node kind it reads. See index.d.ts for what the handler
@@ -276,7 +288,7 @@ class Plugin {
    */
   hook(spec, handler) {
     if (spec === null || typeof spec !== 'object') throw new TypeError('hook needs { id, scope, stage }')
-    const { id, scope, stage, priority, reads, writes, before, after } = spec
+    const { id, scope, stage, priority, reads, writes, formats, before, after } = spec
     const decl = {
       id,
       scope,
@@ -284,6 +296,7 @@ class Plugin {
       priority,
       reads: dataList(reads, 'reads'),
       writes: dataList(writes, 'writes'),
+      formats,
       // Passed on so the SDK refuses them with a message: removed in 1.0-rc.5.
       before,
       after,
@@ -305,6 +318,26 @@ class Plugin {
       roles,
     }
     checked(() => this.native.setDefines(JSON.stringify(defines)))
+    return this
+  }
+
+  /**
+   * Says how `custom:<kind>`, which the plugin defines (see `defines`),
+   * looks in `markups` (`'html'`, `'latex'`, `'typst'`), for every renderer
+   * that writes one of them. The handler gets `{ node, format, source }` and
+   * returns what stands for the node: an array of strings in that markup,
+   * and of nodes that the renderer draws, usually the node's children. It
+   * returns nothing if it does not draw this one, or `{ nodes, files,
+   * diagnostics, dependencies }` to add the files that the nodes name and
+   * the files it read.
+   *
+   *     plugin.draw({ kind: 'keys', markups: ['html'] }, ({ node }) => [
+   *       '<kbd>', ...(node.children ?? []), '</kbd>',
+   *     ])
+   */
+  draw({ kind, markups }, handler) {
+    const wrapped = wrap(handler)
+    checked(() => this.native.addDraw(kind, markups, wrapped))
     return this
   }
 
@@ -384,6 +417,7 @@ module.exports = {
   Collection,
   ALL_NODES,
   DOCUMENTS,
+  FORMAT,
   PAGES,
   FILES,
   PROTOCOL_VERSION: native.PROTOCOL_VERSION,

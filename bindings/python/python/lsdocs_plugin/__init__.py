@@ -23,7 +23,7 @@ and a ``Context``, and returns the result::
 A hook declares what it reads and writes, always (an empty list for
 nothing): :class:`Node` kinds, :class:`Custom` kinds, :class:`Directive`
 and :class:`Role` syntax, :class:`Metadata` keys, :class:`Collection`
-entries and :data:`DOCUMENTS`; data items in wire form (dicts such as
+entries, :data:`DOCUMENTS` and :data:`FORMAT`; data items in wire form (dicts such as
 ``{"node": "heading"}``) work too. Its handler gets ``{"hook",
 "document"}`` (a project hook only ``{"hook"}``) and returns:
 
@@ -54,6 +54,15 @@ is ``{"bytes": data}`` or a file it wrote to its stash
 whether nobody reads a collection the plugin writes, so the work can be
 skipped. Definitions (node kinds, directives, roles) are declared with
 :meth:`Plugin.defines`.
+
+A build makes one format or more (HTML, PDF, ...), and the hooks run for
+each of them. What a hook does is the same for all unless it reads
+:data:`FORMAT`: ``ctx.format`` is then the one it runs for, a dict of its
+``name`` and its ``markup``. A hook with ``formats=["html"]`` runs only for
+those.
+
+A plugin draws the node kinds it defines with :meth:`Plugin.draw`, for
+every renderer of a markup it knows.
 
 Shorthand results: ``parse`` handlers may return just the document;
 ``render`` may return a ``str`` or ``bytes`` (taken as ``output``, with
@@ -90,6 +99,7 @@ __all__ = [
     "ALL_NODES",
     "DOCUMENTS",
     "FILES",
+    "FORMAT",
     "PAGES",
     "PROTOCOL_VERSION",
     "Collection",
@@ -283,6 +293,8 @@ ALL_NODES = _Item(("node", "*"))
 """Every node kind: as a write, the hook may change any node."""
 DOCUMENTS = _Item(("documents", {}))
 """The set of documents itself (a project hook that generates documents)."""
+FORMAT = _Item(("format", {}))
+"""The format the hook runs for (as a read), for ``ctx.format``."""
 PAGES = Collection("pages", _native.PAGES_SHAPE)
 """The host's collection of rendered pages: ``{source, path, metadata}``."""
 FILES = Collection("files", _native.FILES_SHAPE)
@@ -304,7 +316,7 @@ def _data_list(items: Iterable[Any] | None) -> list[dict[str, Any]] | None:
         except AttributeError:
             raise TypeError(
                 "reads and writes are lists of Node kinds, Custom, Directive, Role, Metadata, "
-                "Collection, ALL_NODES and DOCUMENTS (or data items as dicts)"
+                "Collection, ALL_NODES, DOCUMENTS and FORMAT (or data items as dicts)"
             ) from None
     return out
 
@@ -340,6 +352,7 @@ class Plugin:
         reads: Iterable[Any] | None = None,
         writes: Iterable[Any] | None = None,
         priority: int = Priority.NORMAL,
+        formats: Iterable[str] = (),
     ) -> Callable[[F], F]:
         """Registers a hook: ``id`` is unique within the plugin. ``reads``
         and ``writes`` list the data it reads and writes (see the module
@@ -348,7 +361,8 @@ class Plugin:
         a node kind is a rewrite hook and returns a document. A document
         hook is only sent documents containing a node kind it reads.
         ``priority`` is its order within its stage, lower first (see
-        :class:`Priority`). See the module docs for
+        :class:`Priority`). ``formats`` names the formats it runs for,
+        every one if there is none. See the module docs for
         what the handler gets and returns."""
         # Stage(...) takes the enum or its value, and names an unknown stage.
         decl: dict[str, Any] = {"id": id, "scope": scope.value, "stage": Stage(stage).value}
@@ -358,6 +372,8 @@ class Plugin:
             decl["writes"] = _data_list(writes)
         if int(priority) != Priority.NORMAL:
             decl["priority"] = int(priority)
+        if names := list(formats):
+            decl["formats"] = names
         # Checked now, so a bad declaration fails where it is written.
         _native.check_hook(decl)
 
@@ -412,20 +428,58 @@ class Plugin:
     def render(
         self,
         *,
-        formats: Iterable[str],
+        formats: Iterable[str | dict[str, Any]],
         reads: Iterable[Any] = (),
         writes: Iterable[Any] = (),
+        draws: Iterable[str] = (),
     ) -> Callable[[F], F]:
-        """Registers the renderer for these output formats. ``reads`` are
+        """Registers the renderer for these output formats: each is its
+        name, or a dict of its ``name``, its ``markup`` (``"typst"`` for
+        PDF; the name if left out), ``separate`` (its files go to a
+        directory of their own) and ``pages`` (``False`` if a document does
+        not become a file of its own). ``params["format"]`` is a dict of
+        the ``name`` and the ``markup``. ``reads`` are
         the :class:`Collection` s it reads (complete before it renders,
         through ``ctx.entries``); ``writes`` those it adds entries to (a
-        result's ``"entries"``)."""
+        result's ``"entries"``).
+
+        What plugins draw (see :meth:`draw`) already stands in the place
+        of their nodes, and ``ctx.drawn_files`` are the files it names.
+        ``draws`` lists the kinds (``"custom:button"``) that the renderer
+        draws itself instead."""
         fmts = list(formats)
         reads_ = _data_list(reads) or []
         writes_ = _data_list(writes) or []
+        draws_ = list(draws)
 
         def register(func: F) -> F:
-            self._native.set_render(fmts, _aio.adapt(func), reads_, writes_)
+            self._native.set_render(fmts, _aio.adapt(func), reads_, writes_, draws_)
+            return func
+
+        return register
+
+    def draw(self, kind: str, *, markups: Iterable[str]) -> Callable[[F], F]:
+        """Registers how ``custom:<kind>``, which the plugin defines (see
+        :meth:`defines`), looks in these markups (``"html"``, ``"latex"``,
+        ``"typst"``), for every renderer that writes one of them.
+
+        The handler gets ``{"node", "format", "source"}``: the node, a dict
+        of the format's ``name`` and ``markup``, and the path of the
+        document. It returns what stands for the node: a list of strings in
+        that markup, and of nodes that the renderer draws, usually the
+        node's children::
+
+            @plugin.draw("keys", markups=["html"])
+            def keys(params, ctx):
+                return ["<kbd>", *params["node"].get("children", []), "</kbd>"]
+
+        It returns ``None`` if it does not draw this one, or ``{"nodes",
+        "files", "diagnostics", "dependencies"}`` to add the files that the
+        nodes name (``{"path", "content"}``) and the files it read."""
+        names = list(markups)
+
+        def register(func: F) -> F:
+            self._native.add_draw(kind, names, _aio.adapt(func))
             return func
 
         return register

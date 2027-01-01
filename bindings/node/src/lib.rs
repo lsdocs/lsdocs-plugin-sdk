@@ -16,9 +16,11 @@
 //! Values cross between JS and Rust as JSON strings. `index.js` wraps each
 //! user handler as `(input: string) => Promise<string>`, where `input` is
 //! `{"params", "project", "site", "settings", "config", "collections",
-//! "unread", "stash"}` (`collections`: the entries of the collections the
+//! "unread", "stash", "format", "drawnFiles"}` (`collections`: the entries of the collections the
 //! handler declares it reads, by name; `unread`: the collections it writes
-//! that nobody reads; `stash`: the stash directory) and the reply is
+//! that nobody reads; `stash`: the stash directory; `format`: that of the
+//! request, or null if the handler may not ask for it; `drawnFiles`: the
+//! files of what plugins drew) and the reply is
 //! `{"result", "events"}` or `{"error", "events"}`. Events (log lines,
 //! progress, diagnostics) recorded during the call are sent to the host once
 //! the handler finishes.
@@ -27,12 +29,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use lsdocs_plugin_sdk::protocol::{
-    Builtins, CommandParams, CommandSpec, Data, Defines, Diagnostic, FileContent,
-    HookDocumentParams, HookProjectParams, InitializeParams, LogLevel, PROTOCOL_VERSION as VERSION,
-    ParseParams, ProjectInfo, RenderParams, SiteInfo,
+    Builtins, CommandParams, CommandSpec, Data, Defines, Diagnostic, FileContent, InitializeParams,
+    LogLevel, PROTOCOL_VERSION as VERSION, ProjectInfo, SiteInfo,
 };
 use lsdocs_plugin_sdk::{
-    BoxFuture, CommandHandler, Context, Event, EventSink, Kind, Plugin, PluginError, Setup,
+    BoxFuture, CommandHandler, Context, Event, EventSink, Kind, Plugin, Setup,
 };
 use lsdocs_plugin_sdk_bindings::{DynamicPlugin, Handler, Value, collections_read};
 use napi::bindgen_prelude::{Buffer, Function, Promise, PromiseRaw};
@@ -116,6 +117,8 @@ fn js_handler(tsfn: JsHandler, declared: Declared) -> Handler {
                     "collections": { "values": values, "unavailable": unavailable },
                     "unread": unread,
                     "stash": ctx.stash().dir(),
+                    "format": lsdocs_plugin_sdk_bindings::format(&ctx).ok(),
+                    "drawnFiles": ctx.drawn_files(),
                     "params": params,
                     "project": ctx.project(),
                     "site": &*ctx.site(),
@@ -255,16 +258,21 @@ impl NativePlugin {
         Ok(())
     }
 
-    /// Sets the renderer for these output formats; `reads` and `writes`
-    /// are JSON lists of the collection items it reads and writes.
+    /// Sets the renderer; `formats` is a JSON list of names and
+    /// `RenderFormat`s, `reads` and `writes` are JSON lists of the
+    /// collection items it reads and writes, and `draws` the kinds it
+    /// draws itself.
     #[napi]
     pub fn set_render(
         &mut self,
-        formats: Vec<String>,
+        formats: String,
         handler: Function<'_, String, Promise<String>>,
         reads: Option<String>,
         writes: Option<String>,
+        draws: Option<Vec<String>>,
     ) -> Result<()> {
+        let formats: Value = serde_json::from_str(&formats).map_err(invalid_arg)?;
+        let formats = lsdocs_plugin_sdk_bindings::render_formats(formats).map_err(invalid_arg)?;
         let (reads, writes) = (data_list("reads", reads)?, data_list("writes", writes)?);
         lsdocs_plugin_sdk::hooks::check_render(&reads, &writes).map_err(invalid_arg)?;
         let declared = Declared {
@@ -273,6 +281,7 @@ impl NativePlugin {
         };
         self.inner.render_reads = reads;
         self.inner.render_writes = writes;
+        self.inner.render_draws = draws.unwrap_or_default();
         self.inner.render = Some((formats, build(handler, declared)?));
         Ok(())
     }
@@ -293,6 +302,19 @@ impl NativePlugin {
             writes: collections_read(&decl.writes),
         };
         self.inner.hooks.push((decl, build(handler, declared)?));
+        Ok(())
+    }
+
+    /// Draws the plugin's kind `custom:<kind>` in `markups`.
+    #[napi]
+    pub fn add_draw(
+        &mut self,
+        kind: String,
+        markups: Vec<String>,
+        handler: Function<'_, String, Promise<String>>,
+    ) -> Result<()> {
+        let handler = build(handler, Declared::default())?;
+        self.inner.draws.push((kind, markups, handler));
         Ok(())
     }
 
@@ -486,20 +508,6 @@ fn event_value(event: Event) -> serde_json::Result<Value> {
     Ok(value)
 }
 
-fn to_json<T: serde::Serialize>(
-    result: std::result::Result<T, PluginError>,
-) -> std::result::Result<Value, String> {
-    let value = result.map_err(|e| e.to_string())?;
-    serde_json::to_value(value).map_err(|e| e.to_string())
-}
-
-fn decode<T: serde::de::DeserializeOwned>(
-    method: &str,
-    value: Value,
-) -> std::result::Result<T, String> {
-    serde_json::from_value(value).map_err(|e| format!("invalid {method} params: {e}"))
-}
-
 fn parse_json(what: &str, json: Option<String>) -> Result<Value> {
     match json {
         Some(json) => {
@@ -579,29 +587,15 @@ pub fn call<'env>(
     env.spawn_future(async move {
         let recorder = Arc::new(Recorder::default());
         let ctx = Context::new(recorder.clone(), &setup);
-        lsdocs_plugin_sdk_bindings::deliver(&plugin, &ctx, collections)
-            .await
-            .map_err(to_napi)?;
-        let result = match method.as_str() {
-            "hook/document" => match decode::<HookDocumentParams>("hook/document", params) {
-                Ok(p) => to_json(plugin.hook_document(p, &ctx).await),
-                Err(e) => Err(e),
-            },
-            "hook/project" => match decode::<HookProjectParams>("hook/project", params) {
-                Ok(p) => to_json(plugin.hook_project(p, &ctx).await),
-                Err(e) => Err(e),
-            },
-            "initialize" => to_json(Ok(plugin.initialize_result(&setup))),
-            "parse" => match decode::<ParseParams>("parse", params) {
-                Ok(p) => to_json(plugin.parse(p, &ctx).await),
-                Err(e) => Err(e),
-            },
-            "render" => match decode::<RenderParams>("render", params) {
-                Ok(p) => to_json(plugin.render(p, &ctx).await),
-                Err(e) => Err(e),
-            },
-            other => Err(format!("unknown method {other:?}")),
-        }
+        let result = lsdocs_plugin_sdk_bindings::request(
+            &plugin,
+            &ctx,
+            &setup,
+            &method,
+            params,
+            collections,
+        )
+        .await
         .map_err(to_napi)?;
         let events = take_events(&recorder)?;
         Ok(serde_json::json!({ "result": result, "events": events }).to_string())

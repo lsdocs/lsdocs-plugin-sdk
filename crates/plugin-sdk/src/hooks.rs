@@ -366,7 +366,8 @@ impl<T> fmt::Debug for Collection<T> {
 pub const PAGES: Collection<RenderedPage> = Collection::new(lsdocs_protocol::PAGES);
 
 /// The host's `files` collection: files the host writes to the output at
-/// the end of the build. Any hook or renderer may write it; write a file
+/// the end of the build. Any hook or renderer may write it, and a
+/// [`Stage::Index`] hook may read what was written before render; write a file
 /// to the stash with [`crate::Stash::write`] first, or give its bytes.
 pub const FILES: Collection<FileEntry> = Collection::new(lsdocs_protocol::FILES);
 
@@ -388,37 +389,43 @@ pub struct EntryOf<T> {
 /// its own hooks in [`crate::testing::run`]), shared by its contexts.
 #[derive(Default)]
 pub(crate) struct Collections {
-    entries: Mutex<HashMap<String, Arc<Vec<Entry>>>>,
-    decoded: Mutex<HashMap<(String, TypeId), Arc<dyn Any + Send + Sync>>>,
+    entries: Mutex<HashMap<Key, Arc<Vec<Entry>>>>,
+    decoded: Mutex<HashMap<(Key, TypeId), Arc<dyn Any + Send + Sync>>>,
 }
 
+/// A collection of one format: the format's name and the collection's.
+type Key = (String, String);
+
 impl Collections {
-    /// Keeps `entries` as the collection `name`, replacing what was there.
-    pub(crate) fn deliver(&self, name: String, entries: Vec<Entry>) {
+    /// Keeps `entries` as the collection `name` of `format`, replacing what
+    /// was there.
+    pub(crate) fn deliver(&self, format: &str, name: String, entries: Vec<Entry>) {
+        let key = (format.to_owned(), name);
         let mut decoded = self.decoded.lock().unwrap_or_else(PoisonError::into_inner);
-        decoded.retain(|(n, _), _| *n != name);
+        decoded.retain(|(k, _), _| *k != key);
         self.entries
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(name, Arc::new(entries));
+            .insert(key, Arc::new(entries));
     }
 
-    /// The collection `name` as delivered.
-    pub(crate) fn raw(&self, name: &str) -> Option<Arc<Vec<Entry>>> {
+    /// The collection `name` of `format` as delivered.
+    pub(crate) fn raw(&self, format: &str, name: &str) -> Option<Arc<Vec<Entry>>> {
         self.entries
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(name)
+            .get(&(format.to_owned(), name.to_owned()))
             .cloned()
     }
 
-    /// The collection `c` names, decoded once per type.
+    /// The collection of `format` that `c` names, decoded once per type.
     pub(crate) fn read<T: DeserializeOwned + Send + Sync + 'static>(
         &self,
+        format: &str,
         c: &Collection<T>,
     ) -> PluginResult<Arc<Vec<EntryOf<T>>>> {
         let name = c.name;
-        let key = (name.to_owned(), TypeId::of::<T>());
+        let key = ((format.to_owned(), name.to_owned()), TypeId::of::<T>());
         let mut decoded = self.decoded.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(value) = decoded.get(&key) {
             return Arc::clone(value)
@@ -427,7 +434,7 @@ impl Collections {
                     PluginError::new(format!("the collection `{name}` has another type"))
                 });
         }
-        let raw = self.raw(name).ok_or_else(|| {
+        let raw = self.raw(format, name).ok_or_else(|| {
             PluginError::new(format!("the collection `{name}` has not been delivered"))
         })?;
         let entries = raw
@@ -647,6 +654,7 @@ impl<S> Hook<S> {
                 priority: Priority::NORMAL,
                 reads: Vec::new(),
                 writes: Vec::new(),
+                formats: Vec::new(),
             },
             _state: PhantomData,
         }
@@ -729,6 +737,22 @@ impl<S> Hook<S> {
     pub fn priority(mut self, priority: u16) -> Self {
         self.decl.priority = priority;
         self
+    }
+
+    /// Runs only for these formats, e.g. `&["html"]`: for a hook whose
+    /// work no other format has a use for.
+    pub fn formats(mut self, names: &[&str]) -> Self {
+        self.decl
+            .formats
+            .extend(names.iter().map(|&n| n.to_owned()));
+        self
+    }
+
+    /// Reads the format, so [`Context::format`] has it. The hook then runs
+    /// for each format on its own, where the result of one that does not
+    /// may serve them all.
+    pub fn reads_format(self) -> Self {
+        self.read(Data::Format(Empty {}))
     }
 
     /// The declaration sent to the host.

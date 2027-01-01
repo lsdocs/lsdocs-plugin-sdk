@@ -67,6 +67,13 @@ reads and writes (`@plugin.render(formats=..., reads=..., writes=...)`), a
 parser the directives and roles its format builds in
 (`@plugin.parse(extensions=..., directives=..., roles=...)`).
 
+A build makes one format or more, and the hooks run for each. A hook that
+lists `FORMAT` in its `reads` has `ctx.format` (`{"name", "markup"}`), and one
+with `formats=["html"]` runs only for those. `@plugin.draw("button",
+markups=["html"])` says how a node kind the plugin defines looks: it returns
+a list of strings in that markup and of nodes the renderer draws, such as
+the node's children.
+
 Handlers may be `async def`. Coroutines run on one event loop shared by all
 calls, so loop-bound objects (client sessions, locks) can be reused across
 documents. Raise `max_concurrency` (`Plugin("x", max_concurrency=8)`) to let

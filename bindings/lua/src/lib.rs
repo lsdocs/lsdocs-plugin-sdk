@@ -46,8 +46,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use lsdocs_plugin_sdk::protocol::{
     Builtins, CommandSpec, ConfigInfo, Data, Defines, Diagnostic, DiagnosticsParams, FileContent,
-    HookDocumentParams, HookProjectParams, InitializeParams, LogLevel, LogParams, PROTOCOL_VERSION,
-    ParseParams, ProgressParams, ProjectInfo, RenderParams, SiteInfo,
+    InitializeParams, LogLevel, LogParams, PROTOCOL_VERSION, ProgressParams, ProjectInfo, SiteInfo,
 };
 use lsdocs_plugin_sdk::{
     BoxFuture, CommandHandler, Context, Event, EventSink, Kind, Plugin, Priority, Setup,
@@ -315,11 +314,15 @@ impl UserData for LuaPlugin {
                 Ok(())
             },
         );
-        // `plugin:render(formats, f, { reads =, writes = })`: the renderer,
-        // with the collections it reads and writes.
+        // `plugin:render(formats, f, { reads =, writes =, draws = })`: the
+        // renderer, with the collections it reads and writes, and the kinds
+        // it draws itself. A format is its name, or `{ name =, markup =,
+        // separate =, pages = }`.
         methods.add_method_mut(
             "render",
-            |lua, this, (formats, func, options): (Vec<String>, Function, Option<Table>)| {
+            |lua, this, (formats, func, options): (Value, Function, Option<Table>)| {
+                let formats = lsdocs_plugin_sdk_bindings::render_formats(to_json(&formats)?)
+                    .map_err(Error::runtime)?;
                 let list = |what: &str| -> Result<Vec<Data>> {
                     let Some(options) = &options else {
                         return Ok(Vec::new());
@@ -343,12 +346,28 @@ impl UserData for LuaPlugin {
                 lsdocs_plugin_sdk::hooks::check_render(&reads, &writes).map_err(Error::runtime)?;
                 this.inner.render_reads = reads;
                 this.inner.render_writes = writes;
+                this.inner.render_draws = field(options.as_ref(), "draws")?.unwrap_or_default();
                 this.inner.render = Some((formats, lua_handler(lua, func)?));
                 Ok(())
             },
         );
-        // `plugin:hook({ id =, scope =, stage =, priority =, reads =, writes =
-        // }, f)`: declares a hook; `reads` and `writes` are required
+        // `plugin:draw(kind, markups, f)`: how `custom:<kind>`, which the
+        // plugin defines, looks in these markups. `f` gets `{ node =,
+        // format =, source = }` and returns what stands for the node: a
+        // list of strings in that markup and of nodes; nil if it does not
+        // draw this one; or `{ nodes =, files =, diagnostics =,
+        // dependencies = }`.
+        methods.add_method_mut(
+            "draw",
+            |lua, this, (kind, markups, func): (String, Vec<String>, Function)| {
+                this.inner
+                    .draws
+                    .push((kind, markups, lua_handler(lua, func)?));
+                Ok(())
+            },
+        );
+        // `plugin:hook({ id =, scope =, stage =, priority =, reads =, writes =,
+        // formats = }, f)`: declares a hook; `reads` and `writes` are required
         // (`{}` for nothing).
         methods.add_method_mut("hook", |lua, this, (decl, func): (Table, Function)| {
             for what in ["reads", "writes"] {
@@ -457,7 +476,7 @@ fn check_items(what: &str, items: &Value) -> Result<()> {
     } else {
         Err(Error::runtime(format!(
             "{what} is a list of Node kinds, custom(), directive(), role(), metadata(), \
-             Collection(), ALL_NODES and DOCUMENTS"
+             Collection(), ALL_NODES, DOCUMENTS and FORMAT"
         )))
     }
 }
@@ -564,6 +583,19 @@ impl UserData for LuaContext {
             let config = serde_json::to_value(this.ctx.config()).map_err(Error::external)?;
             to_lua(lua, &config)
         });
+        // The format of the request, `{ name =, markup = }`. An error in a
+        // hook that does not list `FORMAT` in its reads.
+        fields.add_field_method_get("format", |lua, this| {
+            let format = lsdocs_plugin_sdk_bindings::format(&this.ctx).map_err(Error::runtime)?;
+            to_lua(lua, &format)
+        });
+        // For a renderer: the files that what plugins drew on the page
+        // names.
+        fields.add_field_method_get("drawn_files", |lua, this| {
+            let files =
+                lsdocs_plugin_sdk_bindings::drawn_files(&this.ctx).map_err(Error::runtime)?;
+            to_lua(lua, &files)
+        });
         // The plugin's stash: its directory for files it makes.
         fields.add_field_method_get("stash", |_, this| {
             Ok(LuaStash {
@@ -648,20 +680,6 @@ fn event_value(event: Event) -> serde_json::Result<Json> {
     Ok(value)
 }
 
-fn to_result<T: serde::Serialize>(
-    result: std::result::Result<T, lsdocs_plugin_sdk::PluginError>,
-) -> std::result::Result<Json, String> {
-    let value = result.map_err(|e| e.to_string())?;
-    serde_json::to_value(value).map_err(|e| e.to_string())
-}
-
-fn decode<T: serde::de::DeserializeOwned>(
-    method: &str,
-    value: Json,
-) -> std::result::Result<T, String> {
-    serde_json::from_value(value).map_err(|e| format!("invalid {method} params: {e}"))
-}
-
 fn field<T: serde::de::DeserializeOwned + Default>(
     options: Option<&Table>,
     name: &str,
@@ -726,7 +744,8 @@ fn events_value(lua: &Lua, recorder: &Recorder) -> Result<Value> {
 /// plugin's handlers in-process, as the host would, and returns `result,
 /// events`. For tests. `options`: those of [`session`], and `collections`
 /// (the entries delivered before the call, by collection name, each
-/// `{ from =, source =, value = }`, `from` defaulting to `"test"`).
+/// `{ from =, source =, value = }`, `from` defaulting to `"test"`). The
+/// `format` of `params` may be its name alone.
 fn call(
     lua: &Lua,
     plugin: &LuaPlugin,
@@ -742,34 +761,14 @@ fn call(
     let ctx = Context::new(recorder.clone(), &setup);
     let rt = runtime()?;
     let result = with_state(lua, || {
-        rt.block_on(async {
-            // Deliver the collections first, as the host does.
-            lsdocs_plugin_sdk_bindings::deliver(&sdk_plugin, &ctx, collections).await?;
-            match method {
-                "hook/document" => to_result(
-                    sdk_plugin
-                        .hook_document(decode::<HookDocumentParams>(method, params)?, &ctx)
-                        .await,
-                ),
-                "hook/project" => to_result(
-                    sdk_plugin
-                        .hook_project(decode::<HookProjectParams>(method, params)?, &ctx)
-                        .await,
-                ),
-                "initialize" => to_result(Ok(sdk_plugin.initialize_result(&setup))),
-                "parse" => to_result(
-                    sdk_plugin
-                        .parse(decode::<ParseParams>(method, params)?, &ctx)
-                        .await,
-                ),
-                "render" => to_result(
-                    sdk_plugin
-                        .render(decode::<RenderParams>(method, params)?, &ctx)
-                        .await,
-                ),
-                other => Err(format!("unknown method {other:?}")),
-            }
-        })
+        rt.block_on(lsdocs_plugin_sdk_bindings::request(
+            &sdk_plugin,
+            &ctx,
+            &setup,
+            method,
+            params,
+            collections,
+        ))
     });
     let result = result.map_err(Error::runtime)?;
     let result_lua = to_lua(lua, &result)?;
@@ -830,7 +829,7 @@ fn item(lua: &Lua, key: &str, value: impl mlua::IntoLua) -> Result<Table> {
 
 /// The hook API of the module table: `Scope`, `Stage`, `Priority`, `Node` (a member per
 /// core node kind), `custom`, `directive`, `role`, `metadata`, `Collection`,
-/// `ALL_NODES`, `DOCUMENTS`, `PAGES`, `FILES` and `bytes`.
+/// `ALL_NODES`, `DOCUMENTS`, `FORMAT`, `PAGES`, `FILES` and `bytes`.
 fn hooks_api(lua: &Lua, m: &Table, object_mt: &Table) -> Result<()> {
     let scope = lua.create_table()?;
     scope.set("DOCUMENT", "document")?;
@@ -917,7 +916,9 @@ fn hooks_api(lua: &Lua, m: &Table, object_mt: &Table) -> Result<()> {
     // `documents` is an (empty) map.
     let empty = lua.create_table()?;
     empty.set_metatable(Some(object_mt.clone()))?;
-    m.set("DOCUMENTS", item(lua, "documents", empty)?)?;
+    m.set("DOCUMENTS", item(lua, "documents", empty.clone())?)?;
+    // The format the hook runs for (as a read), for `ctx.format`.
+    m.set("FORMAT", item(lua, "format", empty)?)?;
     // `bytes(s)`: the bytes of a string as a list of byte values, for a
     // file entry's `{ bytes = ... }`.
     m.set(

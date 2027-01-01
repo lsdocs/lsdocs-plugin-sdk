@@ -11,7 +11,7 @@
  * Render output is returned as a Buffer. `collections` in the options are
  * the entries the host delivers before the call, by collection name (each
  * `{ from, source, value }`, `from` defaulting to `"test"`); `stash` is the
- * session's stash directory.
+ * session's stash directory. A format is its name or `{ name, markup }`.
  *
  * `run(plugin, documents)` runs every hook, delivering collections between
  * them as the host does.
@@ -68,6 +68,10 @@ async function run(plugin, documents, { project, site, settings, config, stash }
 const parse = (plugin, source, text, opts) => call(plugin, 'parse', { source, text }, opts)
 const render = (plugin, document, format = 'html', opts) => call(plugin, 'render', { document, format }, opts)
 
+/** Has `plugin` draw `nodes`; `result.drawn` has a list of nodes or null for each. */
+const draw = (plugin, nodes, format = 'html', { source = 'a.md', ...opts } = {}) =>
+  call(plugin, 'draw', { nodes, format, source }, opts)
+
 const hookDocument = (plugin, hook, document, opts) => call(plugin, 'hook/document', { hook, document }, opts)
 const hookProject = (plugin, hook, opts) => call(plugin, 'hook/project', { hook }, opts)
 
@@ -79,4 +83,4 @@ const hookProject = (plugin, hook, opts) => call(plugin, 'hook/project', { hook 
  */
 const runCommand = (argv, name, args = [], cwd = '.') => native.commandOverPipe(argv, name, args, cwd)
 
-module.exports = { call, parse, render, hookDocument, hookProject, run, runCommand }
+module.exports = { call, parse, render, draw, hookDocument, hookProject, run, runCommand }

@@ -22,15 +22,19 @@ export declare class NativePlugin {
    */
   setParse(extensions: Array<string>, handler: (arg: string) => Promise<string>, builtins?: string | undefined | null): void
   /**
-   * Sets the renderer for these output formats; `reads` and `writes`
-   * are JSON lists of the collection items it reads and writes.
+   * Sets the renderer; `formats` is a JSON list of names and
+   * `RenderFormat`s, `reads` and `writes` are JSON lists of the
+   * collection items it reads and writes, and `draws` the kinds it
+   * draws itself.
    */
-  setRender(formats: Array<string>, handler: (arg: string) => Promise<string>, reads?: string | undefined | null, writes?: string | undefined | null): void
+  setRender(formats: string, handler: (arg: string) => Promise<string>, reads?: string | undefined | null, writes?: string | undefined | null, draws?: Array<string> | undefined | null): void
   /**
    * Declares a hook: `decl` is a `HookDecl` as JSON. Fails (as an
    * `InvalidArg` error) on a declaration the SDK rejects.
    */
   addHook(decl: string, handler: (arg: string) => Promise<string>): void
+  /** Draws the plugin's kind `custom:<kind>` in `markups`. */
+  addDraw(kind: string, markups: Array<string>, handler: (arg: string) => Promise<string>): void
   /**
    * Adds a command; the handler's result is the exit code. Fails (as an
    * `InvalidArg` error) on an invalid or repeated name.

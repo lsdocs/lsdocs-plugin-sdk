@@ -120,7 +120,7 @@ local function make_plugin()
       lines[i] = node.value
     end
     local joined = table.concat(lines, "\n")
-    if params.format == "bin" then
+    if params.format.name == "bin" then
       -- Not UTF-8: sent as bytes.
       return { output = joined .. "\0\255", extension = "dat" }
     end
@@ -147,7 +147,7 @@ function tests.capabilities_follow_the_handlers()
   capabilities.hooks = nil
   same(capabilities, {
     parse = { extensions = { "txt" } },
-    render = { formats = { "txt", "bin" } },
+    render = { formats = { { name = "txt" }, { name = "bin" } } },
     max_concurrency = 1,
   }, "capabilities")
   same(lsdocs.plugin("empty"):capabilities(), { max_concurrency = 1 }, "empty")
@@ -810,6 +810,89 @@ end
 -- whose `toc` metadata, and document with `inline = true` (`inlined`), are
 -- what the Rust plugin makes of them. The specs run with the working
 -- directory at the crate.
+local PDF = { name = "pdf", markup = "typst" }
+
+function tests.collections_are_kept_by_format()
+  local plugin = lsdocs.plugin("x")
+  local nav = lsdocs.Collection("nav", "string")
+  plugin:hook({
+    id = "read",
+    scope = Scope.PROJECT,
+    stage = Stage.INDEX,
+    reads = { nav, lsdocs.FORMAT },
+    writes = {},
+    formats = { "pdf" },
+  }, function(_, ctx)
+    local message = ctx.format.name .. " " .. ctx:entries(nav)[1].value
+    return { diagnostics = { { severity = "info", message = message } } }
+  end)
+  same(plugin:capabilities().hooks[1].formats, { "pdf" }, "formats")
+  for name, format in pairs({ pdf = PDF, html = "html" }) do
+    local result = lsdocs.call(
+      plugin,
+      "hook/project",
+      { hook = "read", format = format },
+      { collections = { nav = { { value = name } } } }
+    )
+    same(result.diagnostics[1].message, name .. " " .. name, "entries")
+  end
+end
+
+function tests.the_format_needs_a_declaration()
+  local plugin = lsdocs.plugin("x")
+  plugin:hook(
+    { id = "ask", scope = Scope.PROJECT, stage = Stage.INDEX, reads = {}, writes = {} },
+    function(_, ctx)
+      return { diagnostics = { { severity = "info", message = ctx.format.name } } }
+    end
+  )
+  raises(function()
+    lsdocs.call(plugin, "hook/project", { hook = "ask" })
+  end, "FORMAT")
+end
+
+function tests.plugins_draw_their_nodes()
+  local plugin = lsdocs.plugin("x")
+  plugin:defines({ nodes = { "custom:button" } })
+  plugin:draw("button", { "html", "typst" }, function(params, ctx)
+    same(ctx.format, params.format, "format")
+    if params.format.markup == "typst" then
+      return nil
+    end
+    return {
+      nodes = { "<b>", params.node.children[1], "</b>" },
+      files = { { path = "b.svg", content = { bytes = lsdocs.bytes("x") } } },
+    }
+  end)
+  local link = { type = "link", url = "a.md", children = { { type = "text", value = "Go" } } }
+  local nodes = { { type = "custom", kind = "button", children = { link } } }
+  local request = { nodes = nodes, format = "html", source = "a.md" }
+  local result = lsdocs.call(plugin, "draw", request)
+  same(result.drawn[1], {
+    { type = "raw", format = "html", value = "<b>" },
+    link,
+    { type = "raw", format = "html", value = "</b>" },
+  }, "drawn")
+  same(result.files[1].path, "b.svg", "files")
+  request.format = PDF
+  same(#lsdocs.call(plugin, "draw", request).drawn, 0, "not drawn")
+end
+
+function tests.renderers_give_their_formats()
+  local plugin = lsdocs.plugin("x")
+  local book = { name = "pdf", markup = "typst", separate = true, pages = false }
+  plugin:render({ "txt", book }, function(params, ctx)
+    same(ctx.format, params.format, "format")
+    return ctx.format.markup .. " " .. #ctx.drawn_files
+  end, { draws = { "custom:x" } })
+  same(plugin:capabilities().render.formats[2].pages, false, "pages")
+  local result = lsdocs.call(plugin, "render", { document = doc(), format = PDF })
+  same(result.output, "typst 0", "output")
+  raises(function()
+    plugin:render({ { markup = "x" } }, function() end)
+  end, "format")
+end
+
 function tests.the_toc_port_lists_items_as_the_rust_plugin()
   local plugin = dofile("examples/transform_toc.lua")
   for _, case in ipairs(require("toc_items")) do

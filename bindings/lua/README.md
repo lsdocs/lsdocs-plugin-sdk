@@ -85,10 +85,19 @@ the context, may read stdin and print to stdout, and returns the exit code.
   `ctx.stash:write(path, data)` returns); rendered pages arrive in
   `lsdocs.PAGES`. `plugin:defines({ nodes=, directives=, roles= })`
   declares definitions.
+- Formats: a build makes one format or more, and the hooks run for each. A
+  hook that lists `lsdocs.FORMAT` in its `reads` has `ctx.format` (`name`,
+  `markup`), and one with `formats = { "html" }` runs only for those.
+- `plugin:draw(kind, markups, f)`: how a node kind the plugin defines looks in
+  these markups. `f` gets `{ node, format, source }` and returns a list of
+  strings in that markup and of nodes the renderer draws, such as the
+  node's children; `nil` if it does not draw this one; or `{ nodes, files,
+  diagnostics, dependencies }`.
 - Handlers, each `function(params, ctx)` returning the result:
   `plugin:parse(extensions, f, { directives=, roles= })` (the directives
   and roles the format builds in), `plugin:render(formats, f, { reads=,
-  writes= })` (the collections it reads and writes). `params` is the
+  writes=, draws= })` (the collections it reads and writes, and the kinds it
+  draws itself; `ctx.drawn_files` are the files of what plugins drew). `params` is the
   request as the protocol schema shapes it. Shorthand results: `parse` may
   return the document alone; `render` a string (taken as `output`, with
   `extension` set to the format).
