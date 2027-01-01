@@ -287,7 +287,7 @@ fn line_ranges(spec: &str) -> Vec<RangeInclusive<u32>> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::single_range_in_vec_init)]
     use lsdocs_protocol::doctree::{Custom, Text};
     use serde_json::json;
 
