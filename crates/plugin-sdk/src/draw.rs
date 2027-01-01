@@ -56,7 +56,9 @@ pub trait Draw: Send + Sync + 'static {
     /// What stands for `node`: [`Drawing::raw`] nodes for what the plugin
     /// draws, and around or between them nodes the renderer draws, usually
     /// the node's children. `None` if the plugin does not draw this one.
-    /// The format is [`Drawing::format`].
+    /// The format is [`Drawing::format`]. It may not use
+    /// [`Context::host_parse`], which could wait for a parser that waits
+    /// for this drawing.
     fn draw(
         &self,
         node: &Custom,
@@ -178,6 +180,9 @@ pub(crate) async fn answer(
 /// How deep what plugins draw may nest before [`in_rounds`] gives up.
 pub const MAX_ROUNDS: usize = 32;
 
+/// How many nodes to draw the answers of one `host/render` may bring in.
+const MAX_BROUGHT: usize = 100_000;
+
 /// The kind of the nodes that hold the place of those taken out.
 const PLACE: &str = "\0drawn";
 
@@ -234,6 +239,7 @@ where
     // The nodes each round left alone, for the places they came from:
     // their lists hold their children until everything is put back.
     let mut left: Vec<Vec<Option<Node>>> = vec![vec![None; rounds[0].len()]];
+    let mut brought = 0;
     loop {
         let mut taken = Vec::new();
         for list in rounds.last_mut().into_iter().flatten() {
@@ -245,6 +251,16 @@ where
         if rounds.len() > MAX_ROUNDS {
             return Err(format!(
                 "what stands for `{}` nodes holds more nodes to draw after {MAX_ROUNDS} rounds",
+                taken[0].kind()
+            ));
+        }
+        // The first round has the page's own nodes.
+        if rounds.len() > 1 {
+            brought += taken.len();
+        }
+        if brought > MAX_BROUGHT {
+            return Err(format!(
+                "what stands for nodes holds more than {MAX_BROUGHT} nodes to draw, `{}` among them",
                 taken[0].kind()
             ));
         }
@@ -663,6 +679,38 @@ mod tests {
         .await
         .unwrap_err();
         assert!(err.contains("custom:x"), "{err}");
+    }
+
+    /// Two in the place of one, each round: it stops long before they are
+    /// as many as 32 rounds make.
+    #[tokio::test]
+    async fn nodes_that_multiply_are_an_error() {
+        let asked = Mutex::new(0);
+        let params = HostRenderParams {
+            nodes: vec![custom("x", vec![])],
+            ..HostRenderParams::default()
+        };
+        let err = in_rounds(
+            params,
+            |kind| (kind == "custom:x").then_some(0),
+            |_, params| {
+                *asked.lock().unwrap() += params.nodes.len();
+                async move {
+                    Ok(DrawResult {
+                        drawn: params
+                            .nodes
+                            .into_iter()
+                            .map(|n| Some(vec![n.clone(), n]))
+                            .collect(),
+                        ..DrawResult::default()
+                    })
+                }
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("custom:x"), "{err}");
+        assert!(*asked.lock().unwrap() <= MAX_BROUGHT + 1);
     }
 
     #[tokio::test]

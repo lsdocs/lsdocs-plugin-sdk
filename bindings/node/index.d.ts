@@ -282,7 +282,8 @@ export interface DrawResult {
   dependencies?: string[]
 }
 export interface RenderResult {
-  output: string | Uint8Array
+  /** Omitted for a format with `pages: false`, which has only `entries`. */
+  output?: string | Uint8Array
   extension?: string
   diagnostics?: Diagnostic[]
   /** Files it read: the page is rendered again when they change. */

@@ -50,6 +50,7 @@ use std::future::Future;
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 // The derive names `::lsdocs_plugin_sdk`, also from inside this crate.
@@ -540,6 +541,15 @@ impl Plugin {
     pub fn setup(&self, params: &InitializeParams) -> Result<Setup, String> {
         if let Some(renderer) = &self.renderer {
             hooks::check_render(&renderer.reads(), &renderer.writes())?;
+            for format in renderer.formats() {
+                if !RenderFormat::is_valid_name(&format.name) {
+                    return Err(format!(
+                        "the format name `{}` is not valid (lowercase letters, digits and `-`, \
+                         starting with a letter)",
+                        format.name
+                    ));
+                }
+            }
         }
         command::check(&self.commands)?;
         let loaded = match &self.settings {
@@ -1153,6 +1163,47 @@ impl Context {
     }
 }
 
+/// Writes `bytes` to `path`, creating its directories, so that nobody reads
+/// a part of them. A file with that content already is not touched: it may
+/// be read at the same time, which Windows can refuse while it is replaced.
+fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    // One at a time: of two that write the same file, the second finds it.
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let same_size = std::fs::metadata(path).is_ok_and(|m| m.len() == bytes.len() as u64);
+    if same_size && std::fs::read(path).is_ok_and(|old| old == bytes) {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(format!(
+        ".{}-{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let temporary = path.with_file_name(name);
+    let result = std::fs::write(&temporary, bytes).and_then(|()| {
+        // Windows refuses to replace a file while some programs read it.
+        let mut tries = 0;
+        loop {
+            match std::fs::rename(&temporary, path) {
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && tries < 50 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                done => return done,
+            }
+        }
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
+}
+
 /// A plugin's stash: a directory of its own for files it makes during the
 /// build, kept between builds. Files in it reach other plugins as
 /// [`shape::File`] values, through collections (the host's
@@ -1179,6 +1230,11 @@ impl Stash {
     /// Writes `bytes` to `path` in the stash, creating its directories,
     /// and returns the [`shape::File`] naming it. `path` is relative, with
     /// `/` separators, and may not leave the stash.
+    ///
+    /// The stash is the same for all the formats of a build, which may run
+    /// at once, and is kept for the next one: a file whose content depends
+    /// on the format needs a name of its own, such as one with a digest of
+    /// its content.
     pub fn write(&self, path: &str, bytes: &[u8]) -> PluginResult<shape::File> {
         let dir = self
             .dir
@@ -1196,10 +1252,7 @@ impl Stash {
             )));
         }
         let full = dir.join(relative);
-        if let Some(parent) = full.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&full, bytes)?;
+        write_whole(&full, bytes)?;
         Ok(shape::File(FileContent::Stash(path.to_owned())))
     }
 
@@ -3102,6 +3155,88 @@ mod tests {
                 std::env::temp_dir().join(format!("lsdocs-sdk-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             dir
+        }
+
+        /// Runs `write` on a few threads at once, and `read` until they end.
+        fn at_once(write: impl Fn(u8) + Sync, read: impl Fn()) {
+            std::thread::scope(|scope| {
+                let writers: Vec<_> = (1..4)
+                    .map(|n| {
+                        let write = &write;
+                        scope.spawn(move || write(n))
+                    })
+                    .collect();
+                while writers.iter().any(|w| !w.is_finished()) {
+                    read();
+                }
+            });
+        }
+
+        /// Requests of several formats may write the same file at once,
+        /// while one of them has it read already.
+        #[test]
+        fn the_same_stash_file_is_not_touched() {
+            let dir = temp_dir("stash-same");
+            let stash = Stash::new(&dir);
+            for n in 0..30 {
+                let path = format!("{n}.css");
+                at_once(
+                    |_| {
+                        stash.write(&path, &vec![n; 300_000]).unwrap();
+                        let bytes = std::fs::read(dir.join(&path)).unwrap();
+                        assert_eq!(bytes, vec![n; 300_000]);
+                    },
+                    || {},
+                );
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// Should they differ, who reads it gets all of what one wrote.
+        #[test]
+        fn stash_files_are_whole() {
+            let dir = temp_dir("stash-whole");
+            let stash = Stash::new(&dir);
+            let content = |n: u8| vec![n; 300_000];
+            stash.write("a/b.css", &content(0)).unwrap();
+            at_once(
+                |n| {
+                    for i in 0..30 {
+                        stash.write("a/b.css", &content(n + i % 2)).unwrap();
+                    }
+                },
+                || {
+                    // Windows may refuse it while it is replaced.
+                    if let Ok(bytes) = std::fs::read(dir.join("a/b.css")) {
+                        assert_eq!(bytes.len(), 300_000);
+                        assert!(bytes.iter().all(|b| *b == bytes[0]));
+                    }
+                },
+            );
+            // Nothing else is left there.
+            assert_eq!(std::fs::read_dir(dir.join("a")).unwrap().count(), 1);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn a_format_has_a_valid_name() {
+            struct Named(&'static str);
+            impl Renderer for Named {
+                fn formats(&self) -> Vec<RenderFormat> {
+                    vec![self.0.into()]
+                }
+                async fn render(&self, _: RenderParams, _: &Context) -> PluginResult<RenderResult> {
+                    Ok(RenderResult::default())
+                }
+            }
+            let setup = |name| {
+                Plugin::new("p", "0")
+                    .renderer(Named(name))
+                    .setup(&InitializeParams::default())
+            };
+            assert!(setup("one-page").is_ok());
+            let err = setup("../up").map(|_| ()).unwrap_err();
+            assert!(err.contains("`../up`"), "{err}");
         }
 
         #[test]
