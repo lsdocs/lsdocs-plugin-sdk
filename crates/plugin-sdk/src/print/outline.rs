@@ -65,6 +65,8 @@ pub enum Entry {
         /// Its title.
         title: String,
     },
+    /// What follows is in no part, after one.
+    EndPart,
     /// A title without a page: a directory, or a group below the top.
     Heading {
         /// Its title.
@@ -138,9 +140,20 @@ pub fn outline(tree: Option<&NavTree>, sources: &[String]) -> Outline {
             });
         }
     }
+    // A part also ends where the next one starts, and where the book ends.
+    let mut entries: Vec<Entry> = Vec::with_capacity(out.entries.len());
+    for entry in out.entries {
+        if matches!(entry, Entry::Part { .. }) && entries.last() == Some(&Entry::EndPart) {
+            entries.pop();
+        }
+        entries.push(entry);
+    }
+    if entries.last() == Some(&Entry::EndPart) {
+        entries.pop();
+    }
     Outline {
         home,
-        entries: out.entries,
+        entries,
         loose,
     }
 }
@@ -184,6 +197,9 @@ impl Walk<'_> {
                     Entry::Heading { title, depth }
                 };
                 self.entries.insert(at, entry);
+                if part {
+                    self.entries.push(Entry::EndPart);
+                }
             }
         }
     }
@@ -242,6 +258,36 @@ mod tests {
                 ],
                 loose: vec![],
             }
+        );
+    }
+
+    #[test]
+    fn a_part_ends_before_a_page_of_no_part() {
+        let part =
+            |title: &str, source: &str| item(title, None, vec![item("P", Some(source), vec![])]);
+        let tree = NavTree {
+            home: None,
+            items: vec![
+                part("A", "a.md"),
+                part("B", "b.md"),
+                item("C", Some("c.md"), vec![]),
+                part("D", "d.md"),
+            ],
+        };
+        let all = sources(&["a.md", "b.md", "c.md", "d.md"]);
+        let title = |t: &str| Entry::Part { title: t.into() };
+        assert_eq!(
+            outline(Some(&tree), &all).entries,
+            [
+                title("A"),
+                page("a.md", 1, Some("P")),
+                title("B"),
+                page("b.md", 1, Some("P")),
+                Entry::EndPart,
+                page("c.md", 1, Some("C")),
+                title("D"),
+                page("d.md", 1, Some("P")),
+            ]
         );
     }
 
