@@ -1171,12 +1171,22 @@ fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     // One at a time: of two that write the same file, the second finds it.
     static WRITING: Mutex<()> = Mutex::new(());
     let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
-    let same_size = std::fs::metadata(path).is_ok_and(|m| m.len() == bytes.len() as u64);
-    if same_size && std::fs::read(path).is_ok_and(|old| old == bytes) {
-        return Ok(());
-    }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+    match std::fs::metadata(path) {
+        Ok(old) => {
+            let same_size = old.len() == bytes.len() as u64;
+            if same_size && std::fs::read(path).is_ok_and(|old| old == bytes) {
+                return Ok(());
+            }
+        }
+        // Nobody reads a new file before this returns, and a temporary one
+        // would take twice the time.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            return std::fs::write(path, bytes);
+        }
+        Err(e) => return Err(e),
     }
     let mut name = path.file_name().unwrap_or_default().to_owned();
     name.push(format!(
