@@ -168,7 +168,8 @@ impl Pieces {
         links: &[(Range<usize>, &'a Link)],
         names: &[Range<usize>],
     ) -> Vec<Vec<Run<'a>>> {
-        let text = self.text.trim_end_matches('\n');
+        let text = self.text.strip_suffix('\n').unwrap_or(&self.text);
+        let text = text.strip_suffix('\r').unwrap_or(text);
         if text.is_empty() {
             return Vec::new();
         }
@@ -184,23 +185,27 @@ impl Pieces {
             .collect();
         cuts.sort_unstable();
         cuts.dedup();
+        // Both are in order, and none is in another.
+        let mut styles = self.styles.iter().peekable();
+        let mut links = links.iter().peekable();
         let mut lines = vec![Vec::new()];
         for pair in cuts.windows(2) {
             let &[start, end] = pair else { continue };
             let Some(piece) = text.get(start..end) else {
                 continue;
             };
+            while styles.next_if(|(range, _)| range.end <= start).is_some() {}
+            while links.next_if(|(range, _)| range.end <= start).is_some() {}
             let run = Run {
                 text: String::new(),
-                style: self
-                    .styles
-                    .iter()
-                    .find(|(range, _)| range.contains(&start))
+                style: styles
+                    .peek()
+                    .filter(|(range, _)| range.contains(&start))
                     .map(|(_, style)| *style)
                     .unwrap_or_default(),
                 link: links
-                    .iter()
-                    .find(|(range, _)| range.contains(&start))
+                    .peek()
+                    .filter(|(range, _)| range.contains(&start))
                     .map(|(_, link)| *link),
                 name: names.iter().any(|range| range.contains(&start)),
             };
@@ -277,7 +282,8 @@ fn info_options(info: &str) -> Vec<(String, Option<String>)> {
 fn line_ranges(spec: &str) -> Vec<RangeInclusive<u32>> {
     spec.split(|c: char| c == ',' || c.is_whitespace())
         .filter_map(|part| match part.split_once('-') {
-            // `3-`: to the end.
+            // `-3`: from the start; `3-`: to the end.
+            Some(("", last)) => Some(1..=last.parse().ok()?),
             Some((first, "")) => Some(first.parse().ok()?..=u32::MAX),
             Some((first, last)) => Some(first.parse().ok()?..=last.parse().ok()?),
             None => part.parse().ok().map(|n| n..=n),
@@ -388,7 +394,20 @@ mod tests {
         let code = Code::of(&node, &[3..4, 10..11]).unwrap();
         assert_eq!(shown(&code), [["fn ", "f!", "()"], ["fn ", "g!", "()"]]);
         // A range that is not in the code is no reason to fail.
-        assert!(Code::of(&node, &[90..95]).is_some());
+        let code = Code::of(&node, &[90..95]).unwrap();
+        assert_eq!(shown(&code), [["fn f()"], ["fn g()"]]);
+    }
+
+    #[test]
+    fn a_long_listing_takes_no_time() {
+        let line = json!([["keyword", ["let"]], " x = ", ["string", ["y"]], ";\n"]);
+        let line = line.as_array().unwrap();
+        let tokens: Vec<Value> = (0..50_000).flat_map(|_| line.clone()).collect();
+        let node = highlight(block(&"let x = y;\n".repeat(50_000)), tokens.into());
+        let start = std::time::Instant::now();
+        assert_eq!(Code::of(&node, &[]).unwrap().lines.len(), 50_000);
+        // Minutes, if each piece looks through all of them.
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
     }
 
     #[test]
@@ -401,6 +420,12 @@ mod tests {
         assert_eq!(lines("a\r\n\r\nb"), 3);
         assert_eq!(lines(""), 0);
         assert_eq!(lines("\n"), 0);
+        assert_eq!(lines("\r\n"), 0);
+        // As the website numbers them.
+        assert_eq!(lines("a\n\n\n"), 3);
+        assert_eq!(lines("a\r\n\r\n"), 2);
+        let node = Node::CodeBlock(block("a\r\nb\r\n"));
+        assert_eq!(shown(&Code::of(&node, &[]).unwrap()), [["a"], ["b"]]);
     }
 
     #[test]
@@ -431,5 +456,6 @@ mod tests {
             ..block("x")
         });
         assert_eq!(Code::of(&node, &[]).unwrap().first_number, None);
+        assert_eq!(line_ranges("-3,5-"), [1..=3, 5..=u32::MAX]);
     }
 }

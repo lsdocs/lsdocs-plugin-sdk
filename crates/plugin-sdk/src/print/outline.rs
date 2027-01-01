@@ -67,7 +67,8 @@ pub enum Entry {
     },
     /// What follows is in no part, after one.
     EndPart,
-    /// A title without a page: a directory, or a group below the top.
+    /// A title without a page: a directory, or a group below the top or in
+    /// a part.
     Heading {
         /// Its title.
         title: String,
@@ -122,9 +123,9 @@ pub fn outline(tree: Option<&NavTree>, sources: &[String]) -> Outline {
     let mut loose = Vec::new();
     if let Some(tree) = tree {
         if let Some(home) = &tree.home {
-            out.items(&home.children, 1);
+            out.items(&home.children, 1, true);
         }
-        out.items(&tree.items, 1);
+        out.items(&tree.items, 1, true);
         loose = rest
             .iter()
             .filter(|source| out.left.contains(*source))
@@ -160,7 +161,7 @@ pub fn outline(tree: Option<&NavTree>, sources: &[String]) -> Outline {
 
 /// Whether `source` is the `index` document at the root, in any markup.
 fn is_root_index(source: &str) -> bool {
-    !source.contains('/') && source.split('.').next() == Some("index")
+    !source.contains('/') && source.rsplit_once('.').map_or(source, |(name, _)| name) == "index"
 }
 
 struct Walk<'a> {
@@ -170,7 +171,8 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    fn items(&mut self, items: &[NavItem], depth: u8) {
+    /// Adds `items` at `depth`; `top`: in no part.
+    fn items(&mut self, items: &[NavItem], depth: u8, top: bool) {
         let below = depth.saturating_add(1);
         for item in items {
             if let Some(source) = &item.source {
@@ -182,13 +184,19 @@ impl Walk<'_> {
                         title: Some(item.title.clone()),
                     });
                 }
-                self.items(&item.children, if first { below } else { depth });
+                // What is below a page that has its place elsewhere, or that
+                // is not built, takes this one.
+                if first {
+                    self.items(&item.children, below, false);
+                } else {
+                    self.items(&item.children, depth, top);
+                }
                 continue;
             }
             let title = item.title.clone();
-            let part = depth == 1 && !item.section;
+            let part = top && !item.section;
             let at = self.entries.len();
-            self.items(&item.children, if part { 1 } else { below });
+            self.items(&item.children, if part { depth } else { below }, false);
             // A title without a page under it says nothing.
             if self.entries.len() > at {
                 let entry = if part {
@@ -292,6 +300,65 @@ mod tests {
     }
 
     #[test]
+    fn a_group_in_a_part_is_a_chapter_of_it() {
+        let inner = item("Inner", None, vec![item("B", Some("b.md"), vec![])]);
+        let outer = vec![
+            item("A", Some("a.md"), vec![]),
+            inner.clone(),
+            item("C", Some("c.md"), vec![]),
+        ];
+        let tree = NavTree {
+            home: None,
+            items: vec![
+                item("Outer", None, outer),
+                item("D", Some("d.md"), vec![]),
+                item("Last", None, vec![inner]),
+            ],
+        };
+        let all = sources(&["a.md", "b.md", "c.md", "d.md"]);
+        assert_eq!(
+            outline(Some(&tree), &all).entries,
+            [
+                Entry::Part {
+                    title: "Outer".into()
+                },
+                page("a.md", 1, Some("A")),
+                Entry::Heading {
+                    title: "Inner".into(),
+                    depth: 1
+                },
+                page("b.md", 2, Some("B")),
+                page("c.md", 1, Some("C")),
+                Entry::EndPart,
+                page("d.md", 1, Some("D")),
+            ]
+        );
+    }
+
+    #[test]
+    fn what_is_below_a_page_that_is_elsewhere() {
+        let below = |source: &str| vec![item("Below", Some(source), vec![])];
+        let tree = NavTree {
+            home: None,
+            items: vec![
+                item("A", Some("a.md"), below("b.md")),
+                item("Again", Some("a.md"), below("c.md")),
+                item("Gone", Some("gone.md"), below("d.md")),
+            ],
+        };
+        let all = sources(&["a.md", "b.md", "c.md", "d.md"]);
+        assert_eq!(
+            outline(Some(&tree), &all).entries,
+            [
+                page("a.md", 1, Some("A")),
+                page("b.md", 2, Some("Below")),
+                page("c.md", 1, Some("Below")),
+                page("d.md", 1, Some("Below")),
+            ]
+        );
+    }
+
+    #[test]
     fn a_directory_without_a_page_is_a_heading() {
         let directory = NavItem {
             section: true,
@@ -328,6 +395,9 @@ mod tests {
             [page("a/z.md", 1, None), page("b.md", 1, None)]
         );
         assert!(out.loose.is_empty());
+        // A translation of the home page is not it.
+        let out = outline(None, &sources(&["index.fr.md", "index.md"]));
+        assert_eq!(out.home.as_deref(), Some("index.md"));
     }
 
     #[test]

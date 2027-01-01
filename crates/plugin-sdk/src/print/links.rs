@@ -40,6 +40,8 @@ pub fn link_target(from: &str, link: &Link, site: &SiteInfo) -> Target {
                 anchor: anchor.clone(),
             };
         }
+        // No page has this label.
+        Some(LinkTarget { label: Some(_), .. }) => return Target::Nowhere,
         _ => {}
     }
     match resolve_url(&link.url, from) {
@@ -67,6 +69,12 @@ pub fn link_target(from: &str, link: &Link, site: &SiteInfo) -> Target {
             match base {
                 Some(base) => {
                     let mut url = format!("{}/{}", base.trim_end_matches('/'), encode(&path));
+                    let address = link.url.split('#').next().unwrap_or_default();
+                    if let Some((_, query)) = address.split_once('?') {
+                        url.push('?');
+                        // It is encoded as far as its author did.
+                        url.push_str(&encode(query).replace("%25", "%"));
+                    }
                     if let Some(fragment) = fragment {
                         url.push('#');
                         url.push_str(&encode(&fragment));
@@ -149,6 +157,21 @@ mod tests {
     }
 
     #[test]
+    fn a_label_that_nothing_has() {
+        for url in ["", "my-label"] {
+            let link = Link {
+                target: Some(LinkTarget {
+                    label: Some("my-label".into()),
+                    ..LinkTarget::default()
+                }),
+                ..link(url)
+            };
+            let to = link_target("guide/a.md", &link, &site("https://e.org"));
+            assert_eq!(to, Target::Nowhere);
+        }
+    }
+
+    #[test]
     fn urls() {
         let to = |url: &str| link_target("guide/a.md", &link(url), &SiteInfo::default());
         for url in ["https://x.y", "mailto:a@b.c"] {
@@ -173,6 +196,10 @@ mod tests {
         assert_eq!(
             to("my%20file.pdf#p 2", "https://e.org/d"),
             Target::Url("https://e.org/d/guide/my%20file.pdf#p%202".into())
+        );
+        assert_eq!(
+            to("../s.html?q=a%20b c#x", "https://e.org/d/"),
+            Target::Url("https://e.org/d/s.html?q=a%20b%20c#x".into())
         );
         assert_eq!(to("../files/x.zip", "/d/"), Target::Nowhere);
         assert_eq!(to("b.md", "https://e.org/d/"), book("guide/b.md", None));
