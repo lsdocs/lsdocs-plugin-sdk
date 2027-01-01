@@ -64,7 +64,7 @@ export type Node =
       align?: 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom'
     } & NodeBase)
   | ({ type: 'line_break' } & NodeBase)
-  | ({ type: 'admonition'; kind: string; title?: string } & Parent)
+  | ({ type: 'admonition'; kind: string; title?: string; collapsible?: 'open' | 'closed' } & Parent)
   | ({ type: 'definition_list' } & Parent)
   | ({ type: 'definition_term' } & Parent)
   | ({ type: 'definition_description' } & Parent)

@@ -113,3 +113,9 @@ const code: Document = {
   ],
 }
 void code
+
+// An admonition that folds says how it starts.
+const folded: Document['children'][number] = { type: 'admonition', kind: 'note', collapsible: 'closed', children: [] }
+// @ts-expect-error neither is it a flag
+const flagged: Document['children'][number] = { type: 'admonition', kind: 'note', collapsible: true, children: [] }
+void [folded, flagged]

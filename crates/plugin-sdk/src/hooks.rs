@@ -1213,9 +1213,9 @@ impl<H: RunProject> Handler<Project> for H {
     }
 }
 
-/// Computes a hook's declaration for a session from its config name (a
-/// builder's is fixed).
-pub(crate) type DeclFn = Box<dyn Fn(&lsdocs_protocol::ConfigInfo) -> HookDecl + Send + Sync>;
+/// Computes a hook's declaration for a session from its setup (that of
+/// [`crate::Plugin::hook`] is fixed); none if the session has no such hook.
+pub(crate) type DeclFn = Box<dyn Fn(&crate::Setup) -> Option<HookDecl> + Send + Sync>;
 
 /// A hook a plugin holds: its id, its declaration and its handler.
 pub(crate) struct Registered {
@@ -1230,7 +1230,20 @@ impl Registered {
         let decl = hook.decl;
         Self {
             id: decl.id.clone(),
-            decl: Box::new(move |_| decl.clone()),
+            decl: Box::new(move |_| Some(decl.clone())),
+            run,
+        }
+    }
+
+    /// A hook whose declaration depends on the session's setup.
+    pub(crate) fn from_setup<S>(
+        id: &str,
+        declare: impl Fn(&crate::Setup) -> Option<Hook<S>> + Send + Sync + 'static,
+        run: HookFn,
+    ) -> Self {
+        Self {
+            id: id.to_owned(),
+            decl: Box::new(move |setup| declare(setup).map(|hook| hook.decl)),
             run,
         }
     }
@@ -1249,7 +1262,7 @@ impl Registered {
         };
         Self {
             id: decl.id.clone(),
-            decl: Box::new(move |_| decl.clone()),
+            decl: Box::new(move |_| Some(decl.clone())),
             run,
         }
     }
