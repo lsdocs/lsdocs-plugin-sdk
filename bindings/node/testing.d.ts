@@ -1,4 +1,4 @@
-import type { Diagnostic, Document, Entry, Plugin, ProjectInfo, SiteInfo } from './index'
+import type { Diagnostic, Document, Entry, FormatInfo, Node, Plugin, ProjectInfo, SiteInfo } from './index'
 
 export interface CallOptions {
   project?: ProjectInfo
@@ -41,7 +41,7 @@ export interface Reply<R = any> {
 
 export declare function call(
   plugin: Plugin,
-  method: 'initialize' | 'parse' | 'render' | 'hook/document' | 'hook/project',
+  method: 'initialize' | 'parse' | 'render' | 'draw' | 'hook/document' | 'hook/project',
   params?: unknown,
   options?: CallOptions,
 ): Promise<Reply>
@@ -49,9 +49,16 @@ export declare function parse(plugin: Plugin, source: string, text: string, opti
 export declare function render(
   plugin: Plugin,
   document: Document,
-  format?: string,
+  format?: string | FormatInfo,
   options?: CallOptions,
 ): Promise<Reply<{ output: Buffer; extension: string }>>
+/** Has the plugin draw `nodes`; `drawn` has what stands for each, or null. */
+export declare function draw(
+  plugin: Plugin,
+  nodes: Node[],
+  format?: string | FormatInfo,
+  options?: CallOptions & { source?: string },
+): Promise<Reply<{ drawn: Array<Node[] | null>; files?: unknown[]; dependencies?: string[] }>>
 /** Runs the document hook `hook` on `document`; the result is the protocol's (`document`, `metadata`, `entries`, ...). */
 export declare function hookDocument(plugin: Plugin, hook: string, document: Document, options?: CallOptions): Promise<Reply>
 /** Runs the project hook `hook`; give the collections it reads as `options.collections`. */

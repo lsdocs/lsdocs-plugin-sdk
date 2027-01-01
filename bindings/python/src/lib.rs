@@ -20,9 +20,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use lsdocs_plugin_sdk::protocol::{
-    Builtins, CommandParams, CommandSpec, Data, Defines, Diagnostic, FileContent,
-    HookDocumentParams, HookProjectParams, InitializeParams, LogLevel, PROTOCOL_VERSION,
-    ParseParams, ProjectInfo, RenderParams, SiteInfo,
+    Builtins, CommandParams, CommandSpec, Data, Defines, Diagnostic, FileContent, InitializeParams,
+    LogLevel, PROTOCOL_VERSION, ProjectInfo, SiteInfo,
 };
 use lsdocs_plugin_sdk::{
     BoxFuture, CommandHandler, Context, Event, EventSink, Kind, Plugin, Setup,
@@ -231,16 +230,20 @@ impl NativePlugin {
         Ok(())
     }
 
-    /// Sets the renderer; `reads` and `writes` are lists of collection
-    /// items.
-    #[pyo3(signature = (formats, func, reads = Vec::new(), writes = Vec::new()))]
+    /// Sets the renderer; each format is its name or a `RenderFormat`
+    /// dict, `reads` and `writes` are lists of collection items, and
+    /// `draws` the kinds it draws itself.
+    #[pyo3(signature = (formats, func, reads = Vec::new(), writes = Vec::new(), draws = Vec::new()))]
     fn set_render(
         &mut self,
-        formats: Vec<String>,
+        formats: Bound<'_, PyAny>,
         func: Py<PyAny>,
         reads: Vec<Bound<'_, PyAny>>,
         writes: Vec<Bound<'_, PyAny>>,
+        draws: Vec<String>,
     ) -> PyResult<()> {
+        let formats = lsdocs_plugin_sdk_bindings::render_formats(to_value(&formats)?)
+            .map_err(PyValueError::new_err)?;
         let items = |list: Vec<Bound<'_, PyAny>>| -> PyResult<Vec<Data>> {
             list.iter()
                 .map(|d| {
@@ -253,6 +256,7 @@ impl NativePlugin {
         lsdocs_plugin_sdk::hooks::check_render(&reads, &writes).map_err(PyValueError::new_err)?;
         self.inner.render_reads = reads;
         self.inner.render_writes = writes;
+        self.inner.render_draws = draws;
         self.inner.render = Some((formats, py_handler(func)));
         Ok(())
     }
@@ -271,6 +275,11 @@ impl NativePlugin {
             .map_err(|e| PyValueError::new_err(format!("invalid definitions: {e}")))?;
         self.inner.defines = Some(defines);
         Ok(())
+    }
+
+    /// Draws the plugin's kind `custom:<kind>` in `markups`.
+    fn add_draw(&mut self, kind: String, markups: Vec<String>, func: Py<PyAny>) {
+        self.inner.draws.push((kind, markups, py_handler(func)));
     }
 
     /// Adds a command: `func(args, cwd, ctx)` returns the exit code.
@@ -372,6 +381,23 @@ impl PyContext {
         let value = lsdocs_plugin_sdk_bindings::entries(&self.ctx, &name)
             .map_err(PyRuntimeError::new_err)?;
         to_py(py, &value)
+    }
+
+    /// The format of the request, `{"name", "markup"}`. Raises in a hook
+    /// that does not declare `FORMAT` in its reads.
+    #[getter]
+    fn format<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let format =
+            lsdocs_plugin_sdk_bindings::format(&self.ctx).map_err(PyRuntimeError::new_err)?;
+        to_py(py, &format)
+    }
+
+    /// For a renderer: the files that what plugins drew on the page names.
+    #[getter]
+    fn drawn_files<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let files =
+            lsdocs_plugin_sdk_bindings::drawn_files(&self.ctx).map_err(PyRuntimeError::new_err)?;
+        to_py(py, &files)
     }
 
     /// Whether no configured plugin reads `collection` (a `Collection` or
@@ -590,17 +616,6 @@ fn event_value(event: Event) -> serde_json::Result<Value> {
     Ok(value)
 }
 
-fn to_json<T: serde::Serialize>(
-    result: Result<T, lsdocs_plugin_sdk::PluginError>,
-) -> Result<Value, String> {
-    let value = result.map_err(|e| e.to_string())?;
-    serde_json::to_value(value).map_err(|e| e.to_string())
-}
-
-fn decode<T: serde::de::DeserializeOwned>(method: &str, value: Value) -> Result<T, String> {
-    serde_json::from_value(value).map_err(|e| format!("invalid {method} params: {e}"))
-}
-
 fn from_py<T: serde::de::DeserializeOwned + Default>(
     what: &str,
     value: Option<Bound<'_, PyAny>>,
@@ -681,34 +696,14 @@ fn call<'py>(
     let method_name = method.to_owned();
     let rt = runtime()?;
     let result: Result<Value, String> = py.detach(|| {
-        rt.block_on(async {
-            // Deliver the collections first, as the host does before a hook.
-            lsdocs_plugin_sdk_bindings::deliver(&plugin, &ctx, collections).await?;
-            match method_name.as_str() {
-                "hook/document" => to_json(
-                    plugin
-                        .hook_document(decode::<HookDocumentParams>("hook/document", params)?, &ctx)
-                        .await,
-                ),
-                "hook/project" => to_json(
-                    plugin
-                        .hook_project(decode::<HookProjectParams>("hook/project", params)?, &ctx)
-                        .await,
-                ),
-                "initialize" => to_json(Ok(plugin.initialize_result(&setup))),
-                "parse" => to_json(
-                    plugin
-                        .parse(decode::<ParseParams>("parse", params)?, &ctx)
-                        .await,
-                ),
-                "render" => to_json(
-                    plugin
-                        .render(decode::<RenderParams>("render", params)?, &ctx)
-                        .await,
-                ),
-                other => Err(format!("unknown method {other:?}")),
-            }
-        })
+        rt.block_on(lsdocs_plugin_sdk_bindings::request(
+            &plugin,
+            &ctx,
+            &setup,
+            &method_name,
+            params,
+            collections,
+        ))
     });
     let result = result.map_err(PyRuntimeError::new_err)?;
     let result_py = to_py(py, &result)?;

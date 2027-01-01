@@ -21,6 +21,7 @@ const {
   role,
   ALL_NODES,
   DOCUMENTS,
+  FORMAT,
   PAGES,
   FILES,
 } = require('..')
@@ -49,7 +50,7 @@ function makePlugin() {
       formats: ['txt', 'bin'],
       handler(params, ctx) {
         const joined = params.document.children.map((n) => n.value).join('\n')
-        if (params.format === 'bin') {
+        if (params.format.name === 'bin') {
           return { output: Buffer.concat([Buffer.from(joined), Buffer.from([0, 255])]), extension: 'dat' }
         }
         return `${ctx.site.title}: ${joined}`
@@ -81,7 +82,7 @@ test('capabilities follow the handlers', () => {
   const { hooks, ...rest } = makePlugin().capabilities
   assert.deepEqual(rest, {
     parse: { extensions: ['txt'] },
-    render: { formats: ['txt', 'bin'] },
+    render: { formats: [{ name: 'txt' }, { name: 'bin' }] },
     max_concurrency: 1,
   })
   assert.deepEqual(
@@ -585,4 +586,64 @@ test('declared descriptions reach the host', async () => {
 test('every node kind of the SDK has a member', () => {
   const kinds = require('../native.js').nodeKinds()
   assert.deepEqual(Object.keys(Node), kinds.map((k) => k.toUpperCase()))
+})
+
+const PDF = { name: 'pdf', markup: 'typst' }
+
+test('collections are kept by format', async () => {
+  const nav = new Collection('nav', 'string')
+  const plugin = definePlugin({ name: 'x' }).hook(
+    { id: 'read', scope: Scope.PROJECT, stage: Stage.INDEX, reads: [nav, FORMAT], writes: [], formats: ['pdf'] },
+    (_params, ctx) => ({
+      diagnostics: [{ severity: 'info', message: `${ctx.format.name} ${ctx.entries(nav).map((e) => e.value)}` }],
+    }),
+  )
+  assert.deepEqual(plugin.capabilities.hooks[0].formats, ['pdf'])
+  for (const [format, name] of [[PDF, 'pdf'], ['html', 'html']]) {
+    const { result } = await testing.call(plugin, 'hook/project', { hook: 'read', format }, {
+      collections: { nav: [{ value: name }] },
+    })
+    assert.equal(result.diagnostics[0].message, `${name} ${name}`)
+  }
+})
+
+test('the format needs a declaration', async () => {
+  const plugin = definePlugin({ name: 'x' }).hook(
+    { id: 'ask', scope: Scope.PROJECT, stage: Stage.INDEX, reads: [], writes: [] },
+    (_params, ctx) => ({ diagnostics: [{ severity: 'info', message: ctx.format.name }] }),
+  )
+  await assert.rejects(testing.hookProject(plugin, 'ask'), /FORMAT/)
+})
+
+test('plugins draw their nodes', async () => {
+  const plugin = definePlugin({ name: 'x' })
+    .defines({ nodes: ['custom:button'] })
+    .draw({ kind: 'button', markups: ['html', 'typst'] }, ({ node, format }, ctx) => {
+      assert.deepEqual(ctx.format, format)
+      if (format.markup === 'typst') return
+      return {
+        nodes: ['<b>', ...node.children, '</b>'],
+        files: [{ path: 'b.svg', content: { bytes: Buffer.from('x') } }],
+      }
+    })
+  const link = { type: 'link', url: 'a.md', children: [{ type: 'text', value: 'Go' }] }
+  const node = { type: 'custom', kind: 'button', children: [link] }
+  const { result } = await testing.draw(plugin, [node])
+  const raw = (value) => ({ type: 'raw', format: 'html', value })
+  assert.deepEqual(result.drawn, [[raw('<b>'), link, raw('</b>')]])
+  assert.equal(result.files[0].path, 'b.svg')
+  assert.deepEqual((await testing.draw(plugin, [node], PDF)).result.drawn, [null])
+})
+
+test('renderers give their formats', async () => {
+  const handler = ({ format }, ctx) => {
+    assert.deepEqual(ctx.format, format)
+    return `${format.markup} ${ctx.drawnFiles.length}`
+  }
+  const formats = ['txt', { ...PDF, separate: true, pages: false }]
+  const plugin = definePlugin({ name: 'x', render: { formats, draws: ['custom:x'], handler } })
+  assert.equal(plugin.capabilities.render.formats[1].pages, false)
+  const { result } = await testing.render(plugin, doc(), PDF)
+  assert.equal(result.output.toString(), 'typst 0')
+  assert.throws(() => definePlugin({ name: 'x', render: { formats: [{ markup: 'x' }], handler } }), /format/)
 })

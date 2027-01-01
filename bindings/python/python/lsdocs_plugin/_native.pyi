@@ -32,6 +32,16 @@ class Context:
         name): ``{"from", "source", "value"}`` each, in the host's order.
         Raises if it is not declared or has not been delivered."""
 
+    @property
+    def format(self) -> dict[str, str]:
+        """The format of the request: its ``name`` and ``markup``. Raises
+        in a hook that does not list ``FORMAT`` in its reads."""
+
+    @property
+    def drawn_files(self) -> list[dict[str, Any]]:
+        """For a renderer: the files that what plugins drew on the page
+        names, ``{"path", "content"}`` each."""
+
     def is_unread(self, collection: Any) -> bool:
         """Whether no configured plugin reads ``collection``, which this
         plugin writes: the host drops its entries."""
@@ -81,11 +91,13 @@ class NativePlugin:
     ) -> None: ...
     def set_render(
         self,
-        formats: list[str],
+        formats: list[str | dict[str, Any]],
         func: Callable[..., Any],
         reads: list[dict[str, Any]] = ...,
         writes: list[dict[str, Any]] = ...,
+        draws: list[str] = ...,
     ) -> None: ...
+    def add_draw(self, kind: str, markups: list[str], func: Callable[..., Any]) -> None: ...
     def add_hook(self, decl: dict[str, Any], func: Callable[..., Any]) -> None: ...
     def add_command(self, name: str, summary: str, func: Callable[..., int]) -> None: ...
     def set_defines(self, defines: dict[str, Any]) -> None: ...

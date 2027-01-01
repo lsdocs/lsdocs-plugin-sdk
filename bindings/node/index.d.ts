@@ -198,6 +198,10 @@ export interface Context {
    * the host drops its entries, so the work can be skipped.
    */
   isUnread(handle: Collection<any> | string): boolean
+  /** The format of the request. Throws in a hook that does not list `FORMAT` in its `reads`. */
+  readonly format: FormatInfo
+  /** For a renderer: the files that what plugins drew on the page names. */
+  readonly drawnFiles: FileEntry[]
   /** The plugin's stash: its directory for files it makes. */
   readonly stash: Stash
 }
@@ -237,14 +241,53 @@ export interface ParseResult {
   document: Document
   diagnostics?: Diagnostic[]
 }
+/** An output format, as a request names the one it is for. */
+export interface FormatInfo {
+  /** Its name, e.g. `"pdf"`. */
+  name: string
+  /** What its text is written in, e.g. `"typst"`: the `format` of `raw` nodes it shows. */
+  markup: string
+}
+/** A format a plugin renders. */
+export interface RenderFormat {
+  /** Its name, as `lsdocs build --format` takes it. */
+  name: string
+  /** What its text is written in; its name if left out. */
+  markup?: string
+  /** Whether its files go to a directory of their own. */
+  separate?: boolean
+  /** `false` if a document does not become a file of its own. */
+  pages?: boolean
+}
 export interface RenderParams {
   document: Document
-  format: string
+  format: FormatInfo
+}
+/** What the handler of a drawing receives. */
+export interface DrawParams {
+  node: Extract<Node, { type: 'custom' }>
+  format: FormatInfo
+  /** The path of the document the node is in. */
+  source: string
+}
+/** What stands for a node: strings in the format's markup, and nodes the renderer draws. */
+export type DrawnNodes = Array<string | Node>
+/** What the handler of a drawing returns, in full. */
+export interface DrawResult {
+  nodes?: DrawnNodes | null
+  /** Files that the nodes name by their paths. */
+  files?: FileEntry[]
+  diagnostics?: Diagnostic[]
+  /** Files it read: the page is rendered again when they change. */
+  dependencies?: string[]
 }
 export interface RenderResult {
-  output: string | Uint8Array
+  /** Omitted for a format with `pages: false`, which has only `entries`. */
+  output?: string | Uint8Array
   extension?: string
   diagnostics?: Diagnostic[]
+  /** Files it read: the page is rendered again when they change. */
+  dependencies?: string[]
   /** Values for the collections the renderer writes, by name. */
   entries?: Record<string, unknown[]>
 }
@@ -288,11 +331,17 @@ export interface PluginDefinition {
     handler: Handler<ParseParams, ParseResult | Document>
   }
   render?: {
-    formats: string[]
+    /** The formats it writes, each its name or a `RenderFormat`. */
+    formats: Array<string | RenderFormat>
     /** The collections it reads, complete before it renders (`ctx.entries`). */
     reads?: readonly Collection<any>[]
     /** The collections it adds entries to (a result's `entries`). */
     writes?: readonly Collection<any>[]
+    /**
+     * The kinds (`"custom:button"`) it draws itself, though their plugins
+     * do too. What plugins draw otherwise stands in the place of their nodes.
+     */
+    draws?: string[]
     handler: Handler<RenderParams, RenderResult | string | Uint8Array>
   }
 }
@@ -533,6 +582,8 @@ interface HookSpecBase {
   stage: Stage
   /** What it reads (`[]` for nothing). A document hook only gets documents containing a node kind it reads. */
   reads: readonly Data[]
+  /** The formats it runs for; every one if left out. */
+  formats?: string[]
   /** Its order within its stage, lower first (see `Priority`); default 500. */
   priority?: number
 }
@@ -608,6 +659,16 @@ export declare class Plugin {
       params: S extends 'document' ? HookDocumentParams : HookProjectParams,
       ctx: Context,
     ) => MaybePromise<S extends 'document' ? DocumentHookResult<W> : ProjectResult | null | undefined | void>,
+  ): this
+  /**
+   * Says how the kind `custom:<kind>`, which the plugin defines, looks in
+   * `markups` (`"html"`, `"latex"`, `"typst"`), for every renderer that
+   * writes one of them. The handler returns what stands for the node, or
+   * nothing if it does not draw this one.
+   */
+  draw(
+    spec: { kind: string; markups: string[] },
+    handler: Handler<DrawParams, DrawnNodes | DrawResult | null | undefined | void>,
   ): this
   /** Declares what the plugin defines: node kinds, directives and roles. */
   defines(definitions: Definitions): this

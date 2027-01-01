@@ -10,6 +10,7 @@ from lsdocs_plugin import (
     ALL_NODES,
     DOCUMENTS,
     FILES,
+    FORMAT,
     PAGES,
     PROTOCOL_VERSION,
     Collection,
@@ -64,7 +65,7 @@ def make_plugin():
     @plugin.render(formats=["txt", "bin"])
     def render(params, ctx):
         joined = "\n".join(n["value"] for n in params["document"]["children"])
-        if params["format"] == "bin":
+        if params["format"]["name"] == "bin":
             return {"output": joined.encode() + b"\x00\xff", "extension": "dat"}
         return f"{ctx.site.get('title')}: {joined}"
 
@@ -80,7 +81,7 @@ def test_capabilities_follow_the_handlers():
     hooks = caps.pop("hooks")
     assert caps == {
         "parse": {"extensions": ["txt"]},
-        "render": {"formats": ["txt", "bin"]},
+        "render": {"formats": [{"name": "txt"}, {"name": "bin"}]},
         "max_concurrency": 1,
     }
     assert [(h["id"], h["scope"], h["stage"]) for h in hooks] == [
@@ -760,3 +761,81 @@ def test_declared_descriptions_reach_the_host():
         }
     ]
     assert defines["roles"] == [{"name": "kbd", "description": "A key."}]
+
+
+PDF = {"name": "pdf", "markup": "typst"}
+
+
+def test_collections_are_kept_by_format():
+    plugin = Plugin("x")
+    nav = Collection("nav", "string")
+
+    @plugin.hook(
+        "read",
+        scope=Scope.PROJECT,
+        stage=Stage.INDEX,
+        reads=[nav, FORMAT],
+        writes=[],
+        formats=["pdf"],
+    )
+    def read(params, ctx):
+        values = [e["value"] for e in ctx.entries(nav)]
+        return {"diagnostics": [{"severity": "info", "message": f"{ctx.format['name']} {values}"}]}
+
+    assert plugin.capabilities["hooks"][0]["formats"] == ["pdf"]
+    for format, name in [(PDF, "pdf"), ("html", "html")]:
+        result, _ = testing.call(
+            plugin,
+            "hook/project",
+            {"hook": "read", "format": format},
+            collections={"nav": [{"value": name}]},
+        )
+        assert result["diagnostics"][0]["message"] == f"{name} ['{name}']"
+
+
+def test_format_needs_a_declaration():
+    plugin = Plugin("x")
+
+    @plugin.hook("ask", scope=Scope.PROJECT, stage=Stage.INDEX, reads=[], writes=[])
+    def ask(params, ctx):
+        return {"diagnostics": [{"severity": "info", "message": ctx.format["name"]}]}
+
+    with pytest.raises(RuntimeError, match="FORMAT"):
+        testing.hook_project(plugin, "ask")
+
+
+def test_plugins_draw_their_nodes():
+    plugin = Plugin("x")
+    plugin.defines(nodes=["custom:button"])
+
+    @plugin.draw("button", markups=["html", "typst"])
+    def button(params, ctx):
+        assert ctx.format == params["format"]
+        if params["format"]["markup"] == "typst":
+            return None
+        return {
+            "nodes": ["<b>", *params["node"]["children"], "</b>"],
+            "files": [{"path": "b.svg", "content": {"bytes": b"x"}}],
+        }
+
+    link = {"type": "link", "url": "a.md", "children": [{"type": "text", "value": "Go"}]}
+    node = {"type": "custom", "kind": "button", "children": [link]}
+    result, _ = testing.draw(plugin, [node])
+    raw = [{"type": "raw", "format": "html", "value": v} for v in ("<b>", "</b>")]
+    assert result["drawn"] == [[raw[0], link, raw[1]]]
+    assert result["files"][0]["path"] == "b.svg"
+    assert testing.draw(plugin, [node], PDF)[0]["drawn"] == [None]
+
+
+def test_renderers_give_their_formats():
+    plugin = Plugin("x")
+
+    @plugin.render(formats=["txt", {**PDF, "separate": True, "pages": False}], draws=["custom:x"])
+    def render(params, ctx):
+        assert ctx.format == params["format"]
+        return f"{ctx.format['markup']} {ctx.drawn_files}"
+
+    assert plugin.capabilities["render"]["formats"][1]["pages"] is False
+    assert testing.render(plugin, doc(), PDF)[0]["output"] == b"typst []"
+    with pytest.raises(ValueError, match="format"):
+        plugin.render(formats=[{"markup": "x"}])(render)

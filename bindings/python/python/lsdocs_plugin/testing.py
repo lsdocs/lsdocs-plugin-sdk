@@ -59,16 +59,17 @@ def call(
     collections: dict[str, list[dict[str, Any]]] | None = None,
     stash: str | None = None,
 ) -> Result:
-    """Calls ``method`` (``"parse"``, ``"render"``, ``"hook/document"``,
-    ``"hook/project"`` or ``"initialize"``) with ``params``. ``settings`` are given to the
-    handler as ``ctx.settings``; without them, the plugin's
-    ``config_files`` are read from ``config["dir"]`` (``config`` is
-    ``ctx.config``: ``dir`` and ``name``). ``project`` and ``site`` are
-    ``ctx.project`` (``root``, ``source_dir``, ``files``) and ``ctx.site``
-    (``title``, ``base_url``). ``collections`` maps collection names to
-    the entries the host delivers before the call, each ``{"from",
-    "source", "value"}`` (``from`` defaults to ``"test"``). ``stash`` is
-    the session's stash directory (``ctx.stash``)."""
+    """Calls ``method`` (``"parse"``, ``"render"``, ``"draw"``,
+    ``"hook/document"``, ``"hook/project"`` or ``"initialize"``) with
+    ``params``. ``settings`` are given to the handler as ``ctx.settings``;
+    without them, the plugin's ``config_files`` are read from
+    ``config["dir"]`` (``config`` is ``ctx.config``: ``dir`` and ``name``).
+    ``project`` and ``site`` are ``ctx.project`` (``root``, ``source_dir``,
+    ``files``) and ``ctx.site`` (``title``, ``base_url``). ``collections``
+    maps collection names to the entries the host delivers before the call,
+    each ``{"from", "source", "value"}`` (``from`` defaults to ``"test"``).
+    The ``"format"`` of ``params`` may be a name alone; it is HTML if left
+    out. ``stash`` is the session's stash directory (``ctx.stash``)."""
     return _native.call(
         plugin._native, method, params, site, settings, config, project, collections, stash
     )
@@ -79,9 +80,20 @@ def parse(plugin: Plugin, source: str, text: str, **kwargs: Any) -> Result:
     return call(plugin, "parse", {"source": source, "text": text}, **kwargs)
 
 
-def render(plugin: Plugin, document: dict[str, Any], format: str = "html", **kwargs: Any) -> Result:
-    """Renders ``document`` to ``format``. ``output`` is returned as bytes."""
+def render(plugin: Plugin, document: dict[str, Any], format: Any = "html", **kwargs: Any) -> Result:
+    """Renders ``document`` to ``format`` (a name, or a dict of ``name`` and
+    ``markup``). ``output`` is returned as bytes."""
     return call(plugin, "render", {"document": document, "format": format}, **kwargs)
+
+
+def draw(
+    plugin: Plugin, nodes: list[dict[str, Any]], format: Any = "html", **kwargs: Any
+) -> Result:
+    """Has ``plugin`` draw ``nodes`` in ``format`` (a name, or a dict of
+    ``name`` and ``markup``). ``drawn`` has an item for each: the list of
+    nodes that stands for it, or ``None``."""
+    params = {"nodes": nodes, "format": format, "source": kwargs.pop("source", "a.md")}
+    return call(plugin, "draw", params, **kwargs)
 
 
 def hook_document(plugin: Plugin, hook: str, document: dict[str, Any], **kwargs: Any) -> Result:

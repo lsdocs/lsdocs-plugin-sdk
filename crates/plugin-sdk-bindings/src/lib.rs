@@ -24,6 +24,12 @@
 //! | document, writes a node kind | the document (alone, or under `document`); `entries` may come with it |
 //! | project | `{"entries", "documents"}` |
 //!
+//! The handler of a drawing (see [`DynamicPlugin::draws`]) gets `{"node",
+//! "format", "source"}` and returns what stands for the node: a list whose
+//! items are nodes, or strings of the format's markup; null if the plugin
+//! does not draw this one; or `{"nodes", "files", "diagnostics",
+//! "dependencies"}`, with that list and what comes with it.
+//!
 //! `diagnostics` and `dependencies` may come with any of them, and a
 //! renderer's result may carry `entries` too. `entries` maps each
 //! collection the hook declares in its `writes` to a list of values. Which
@@ -39,16 +45,17 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use lsdocs_plugin_sdk::doctree::Document;
+use lsdocs_plugin_sdk::doctree::{Custom, Document, Node};
+use lsdocs_plugin_sdk::draw::{Draw, Drawing};
 use lsdocs_plugin_sdk::hooks::{
     DocumentOutput, InspectDocument, ProjectOutput, RewriteDocument, RunProject,
 };
 use lsdocs_plugin_sdk::protocol::{
-    Builtins, CollectionParams, CommandSpec, Data, Defines, Diagnostic, Entry, HookDecl,
-    ParseParams, ParseResult, RenderParams, RenderResult,
+    Builtins, CollectionParams, CommandSpec, Data, Defines, Diagnostic, Entry, FileEntry,
+    FormatInfo, HookDecl, ParseParams, ParseResult, RenderFormat, RenderParams, RenderResult,
 };
 pub use lsdocs_plugin_sdk::{BoxFuture, Context, Event, Plugin};
-use lsdocs_plugin_sdk::{CommandHandler, Parser, PluginError, PluginResult, Renderer};
+use lsdocs_plugin_sdk::{CommandHandler, Parser, PluginError, PluginResult, Renderer, Setup};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 pub use serde_json::Value;
@@ -72,11 +79,14 @@ pub struct DynamicPlugin {
     /// The directives and roles the parser builds in.
     pub builtins: Builtins,
     /// Output formats and the `render` handler.
-    pub render: Option<(Vec<String>, Handler)>,
+    pub render: Option<(Vec<RenderFormat>, Handler)>,
     /// The collections the renderer reads (complete before it renders).
     pub render_reads: Vec<Data>,
     /// The collections the renderer writes entries to.
     pub render_writes: Vec<Data>,
+    /// The node kinds (`"custom:button"`) the renderer draws itself,
+    /// though their plugins do too.
+    pub render_draws: Vec<String>,
     /// The settings files the plugin reads, relative to `.config/`, with
     /// `{name}` standing for its name in the project config
     /// (`lsdocs/{name}/settings.toml`). They are read at `initialize`; the
@@ -90,6 +100,9 @@ pub struct DynamicPlugin {
     pub hooks: Vec<(HookDecl, Handler)>,
     /// The node kinds, directives and roles the plugin defines.
     pub defines: Option<Defines>,
+    /// What the plugin draws (see [`Plugin::draw`]): a kind it defines
+    /// (without `custom:`), the markups it draws it in, and the handler.
+    pub draws: Vec<(String, Vec<String>, Handler)>,
     /// The commands, each with its name and summary and its handler
     /// (see [`Plugin::command`](lsdocs_plugin_sdk::Plugin::command)).
     pub commands: Vec<(CommandSpec, Arc<dyn CommandHandler>)>,
@@ -113,6 +126,7 @@ impl fmt::Debug for DynamicPlugin {
             .field("parse", &self.parse.as_ref().map(|(e, _)| e))
             .field("builtins", &self.builtins)
             .field("render", &self.render.as_ref().map(|(f, _)| f))
+            .field("render_draws", &self.render_draws)
             .field("render_reads", &self.render_reads)
             .field("render_writes", &self.render_writes)
             .field("config_files", &self.config_files)
@@ -121,6 +135,14 @@ impl fmt::Debug for DynamicPlugin {
                 &self.hooks.iter().map(|(d, _)| &d.id).collect::<Vec<_>>(),
             )
             .field("defines", &self.defines)
+            .field(
+                "draws",
+                &self
+                    .draws
+                    .iter()
+                    .map(|(k, m, _)| (k, m))
+                    .collect::<Vec<_>>(),
+            )
             .field(
                 "commands",
                 &self
@@ -163,11 +185,16 @@ impl DynamicPlugin {
         if let Some(defines) = self.defines {
             plugin = plugin.defines(move |_| defines.clone());
         }
+        for (kind, markups, handler) in self.draws {
+            let markups: Vec<&str> = markups.iter().map(String::as_str).collect();
+            plugin = plugin.draw(&kind, &markups, DynDraw { handler });
+        }
         if let Some((formats, handler)) = self.render {
             plugin = plugin.renderer(DynRenderer {
                 formats,
                 reads: self.render_reads,
                 writes: self.render_writes,
+                draws: self.render_draws,
                 handler,
             });
         }
@@ -265,15 +292,20 @@ impl Parser for DynParser {
 }
 
 struct DynRenderer {
-    formats: Vec<String>,
+    formats: Vec<RenderFormat>,
     reads: Vec<Data>,
     writes: Vec<Data>,
+    draws: Vec<String>,
     handler: Handler,
 }
 
 impl Renderer for DynRenderer {
-    fn formats(&self) -> Vec<String> {
+    fn formats(&self) -> Vec<RenderFormat> {
         self.formats.clone()
+    }
+
+    fn draws_itself(&self, _ctx: &Context) -> Vec<String> {
+        self.draws.clone()
     }
 
     fn reads(&self) -> Vec<Data> {
@@ -285,7 +317,7 @@ impl Renderer for DynRenderer {
     }
 
     async fn render(&self, params: RenderParams, ctx: &Context) -> PluginResult<RenderResult> {
-        let format = params.format.clone();
+        let format = params.format.name.clone();
         let result: RenderResult = call(&self.handler, "render", &params, ctx, |v| match v {
             Value::String(output) => serde_json::json!({ "output": output, "extension": format }),
             Value::Object(mut map) => {
@@ -302,6 +334,63 @@ impl Renderer for DynRenderer {
             )));
         }
         Ok(result)
+    }
+}
+
+struct DynDraw {
+    handler: Handler,
+}
+
+/// What a drawing's handler returned.
+#[derive(Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Drawn {
+    nodes: Option<Vec<Value>>,
+    files: Vec<FileEntry>,
+    diagnostics: Vec<Diagnostic>,
+    dependencies: Vec<String>,
+}
+
+impl Draw for DynDraw {
+    async fn draw(
+        &self,
+        node: &Custom,
+        out: &mut Drawing,
+        ctx: &Context,
+    ) -> PluginResult<Option<Vec<Node>>> {
+        let params = serde_json::json!({
+            "node": Node::Custom(node.clone()),
+            "format": out.format(),
+            "source": out.source(),
+        });
+        let drawn: Drawn = call(&self.handler, "draw", &params, ctx, |v| match v {
+            Value::Null => serde_json::json!({}),
+            list @ Value::Array(_) => serde_json::json!({ "nodes": list }),
+            other => other,
+        })
+        .await?;
+        drawn.files.into_iter().for_each(|f| out.file(f));
+        drawn
+            .diagnostics
+            .into_iter()
+            .for_each(|d| out.diagnostic(d));
+        drawn
+            .dependencies
+            .into_iter()
+            .for_each(|d| out.depends_on(d));
+        let Some(nodes) = drawn.nodes else {
+            return Ok(None);
+        };
+        nodes
+            .into_iter()
+            .map(|node| match node {
+                Value::String(text) => Ok(out.raw(text)),
+                node => serde_json::from_value(node).map_err(|e| {
+                    PluginError::new(format!("a drawing returned an invalid node: {e}"))
+                }),
+            })
+            .collect::<PluginResult<_>>()
+            .map(Some)
     }
 }
 
@@ -567,15 +656,83 @@ pub fn data_item(value: Value) -> Result<Data, String> {
     Ok(data)
 }
 
+/// Reads the formats of a renderer, each its name or a map shaped like
+/// [`RenderFormat`] (`{"name": "pdf", "markup": "typst"}`).
+pub fn render_formats(value: Value) -> Result<Vec<RenderFormat>, String> {
+    let Value::Array(formats) = value else {
+        return Err(format!("`formats` is {}, not a list", kind_of(&value)));
+    };
+    formats
+        .into_iter()
+        .map(|format| match format {
+            Value::String(name) => Ok(RenderFormat::from(name.as_str())),
+            format => serde_json::from_value(format).map_err(|e| format!("invalid format: {e}")),
+        })
+        .collect()
+}
+
+/// The format of a request's `params`, which is put into them in full if
+/// they have its name alone, or HTML if they have none.
+fn params_format(params: &mut Value) -> Result<FormatInfo, String> {
+    let format = match params.get("format") {
+        None | Some(Value::Null) => FormatInfo::default(),
+        Some(Value::String(name)) => RenderFormat::from(name.as_str()).info(),
+        Some(format) => {
+            serde_json::from_value(format.clone()).map_err(|e| format!("invalid format: {e}"))?
+        }
+    };
+    if let Some(params) = params.as_object_mut() {
+        params.insert("format".into(), serde_json::json!(format));
+    }
+    Ok(format)
+}
+
+/// Calls one of `plugin`'s handlers as the host would, with `collections`
+/// delivered first (see [`deliver`]), for the bindings' test helpers:
+/// `method` is that of the request, and `params` and the result are as on
+/// the wire, except that a format may be its name alone.
+pub async fn request(
+    plugin: &Plugin,
+    ctx: &Context,
+    setup: &Setup,
+    method: &str,
+    mut params: Value,
+    collections: Value,
+) -> Result<Value, String> {
+    fn decode<T: DeserializeOwned>(method: &str, params: Value) -> Result<T, String> {
+        serde_json::from_value(params).map_err(|e| format!("invalid {method} params: {e}"))
+    }
+    fn encode<T: Serialize>(result: PluginResult<T>) -> Result<Value, String> {
+        serde_json::to_value(result.map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    }
+    let format = params_format(&mut params)?;
+    deliver(plugin, ctx, &format, collections).await?;
+    match method {
+        "hook/document" => encode(plugin.hook_document(decode(method, params)?, ctx).await),
+        "hook/project" => encode(plugin.hook_project(decode(method, params)?, ctx).await),
+        "initialize" => encode(Ok(plugin.initialize_result(setup))),
+        "parse" => encode(plugin.parse(decode(method, params)?, ctx).await),
+        "render" => encode(plugin.render(decode(method, params)?, ctx).await),
+        "draw" => encode(plugin.draw_nodes(decode(method, params)?, ctx).await),
+        other => Err(format!("unknown method {other:?}")),
+    }
+}
+
 /// The names of the collections among `data`.
 pub fn collections_read(data: &[Data]) -> Vec<String> {
     lsdocs_plugin_sdk::hooks::collections_read(data)
 }
 
-/// Delivers collections to `plugin` as the host does before a hook runs:
+/// Delivers collections of `format` to `plugin` as the host does before a
+/// hook runs:
 /// `collections` maps each name to its entries, each
 /// `{"from", "source"?, "value"}` (`from` defaults to `"test"`).
-pub async fn deliver(plugin: &Plugin, ctx: &Context, collections: Value) -> Result<(), String> {
+pub async fn deliver(
+    plugin: &Plugin,
+    ctx: &Context,
+    format: &FormatInfo,
+    collections: Value,
+) -> Result<(), String> {
     let collections: serde_json::Map<String, Value> = match collections {
         Value::Null => return Ok(()),
         v => serde_json::from_value(v).map_err(|e| format!("invalid collections: {e}"))?,
@@ -595,7 +752,14 @@ pub async fn deliver(plugin: &Plugin, ctx: &Context, collections: Value) -> Resu
             })
             .collect::<Result<_, _>>()?;
         plugin
-            .collection(CollectionParams { name, entries }, ctx)
+            .collection(
+                CollectionParams {
+                    name,
+                    entries,
+                    format: format.clone(),
+                },
+                ctx,
+            )
             .await
             .map_err(|e| e.to_string())?;
     }
@@ -637,6 +801,19 @@ pub fn entries(ctx: &Context, name: &str) -> Result<Value, String> {
     serde_json::to_value(&*entries).map_err(|e| e.to_string())
 }
 
+/// The format of the request, as a value: `{"name", "markup"}`. Fails in a
+/// hook that does not declare that it reads the format.
+pub fn format(ctx: &Context) -> Result<Value, String> {
+    let format = ctx.format().map_err(|e| e.to_string())?;
+    serde_json::to_value(format).map_err(|e| e.to_string())
+}
+
+/// For a renderer: the files that what plugins drew on the page names, as
+/// values.
+pub fn drawn_files(ctx: &Context) -> Result<Value, String> {
+    serde_json::to_value(ctx.drawn_files()).map_err(|e| e.to_string())
+}
+
 /// Writes `bytes` to `path` in the session's stash and returns the file
 /// content naming it, `{"stash": path}`, for a file entry.
 pub fn stash_write(ctx: &Context, path: &str, bytes: &[u8]) -> Result<Value, String> {
@@ -674,6 +851,14 @@ mod tests {
                 serde_json::Value::Null,
             ),
         )
+    }
+
+    fn formats() -> Vec<RenderFormat> {
+        render_formats(json!(["txt"])).unwrap()
+    }
+
+    fn txt() -> FormatInfo {
+        formats()[0].info()
     }
 
     fn doc() -> Document {
@@ -720,6 +905,8 @@ mod tests {
             builtins: Builtins::default(),
             render_reads: Vec::new(),
             render_writes: Vec::new(),
+            render_draws: Vec::new(),
+            draws: Vec::new(),
             parse: Some((
                 vec!["txt".into()],
                 // Returns just a document, without `source`.
@@ -728,7 +915,7 @@ mod tests {
                 }),
             )),
             render: Some((
-                vec!["txt".into()],
+                formats(),
                 handler(|params, ctx| {
                     Ok(json!(format!(
                         "{}: {}",
@@ -777,7 +964,7 @@ mod tests {
         let caps = sample().into_plugin().capabilities();
         assert_eq!(caps.parse.as_ref().unwrap().extensions, ["txt"]);
         assert!(caps.hooks.is_empty());
-        assert_eq!(caps.render.unwrap().formats, ["txt"]);
+        assert_eq!(caps.render.unwrap().formats, formats());
         assert_eq!(caps.max_concurrency, Some(1));
     }
 
@@ -845,6 +1032,7 @@ mod tests {
         deliver(
             &plugin,
             &ctx,
+            &FormatInfo::default(),
             json!({"pages": [{"from": "lsdocs", "value": {"source": "a.txt", "path": "a.html", "metadata": {}}}]}),
         )
         .await
@@ -853,6 +1041,7 @@ mod tests {
             .hook_project(
                 HookProjectParams {
                     hook: "files".into(),
+                    ..HookProjectParams::default()
                 },
                 &ctx,
             )
@@ -875,7 +1064,7 @@ mod tests {
         let words = collection("words", json!({"record": {"n": "integer"}}));
         let plugin = DynamicPlugin {
             render: Some((
-                vec!["txt".into()],
+                formats(),
                 handler(|_, _| Ok(json!({"output": "x", "entries": {"words": [{"n": 1}]}}))),
             )),
             render_reads: vec![data_item(pages()).unwrap()],
@@ -892,7 +1081,7 @@ mod tests {
             .render(
                 RenderParams {
                     document: doc(),
-                    format: "txt".into(),
+                    format: txt(),
                 },
                 &ctx,
             )
@@ -903,7 +1092,7 @@ mod tests {
         // Entries for a collection it does not declare are an error.
         let plugin = DynamicPlugin {
             render: Some((
-                vec!["txt".into()],
+                formats(),
                 handler(|_, _| Ok(json!({"output": "x", "entries": {"other": [1]}}))),
             )),
             ..sample()
@@ -913,7 +1102,7 @@ mod tests {
             .render(
                 RenderParams {
                     document: doc(),
-                    format: "txt".into(),
+                    format: txt(),
                 },
                 &ctx,
             )
@@ -1012,7 +1201,7 @@ mod tests {
             .render(
                 RenderParams {
                     document: doc(),
-                    format: "txt".into(),
+                    format: txt(),
                 },
                 &ctx,
             )
@@ -1029,7 +1218,7 @@ mod tests {
                 vec!["txt".into()],
                 handler(|_, _| Ok(json!({"document": 5}))),
             )),
-            render: Some((vec!["txt".into()], handler(|_, _| Err("boom".into())))),
+            render: Some((formats(), handler(|_, _| Err("boom".into())))),
             ..sample()
         }
         .into_plugin();
@@ -1050,7 +1239,7 @@ mod tests {
             .render(
                 RenderParams {
                     document: doc(),
-                    format: "txt".into(),
+                    format: txt(),
                 },
                 &ctx,
             )
@@ -1099,7 +1288,7 @@ mod tests {
             defines: Some(Defines {
                 nodes: vec![lsdocs_plugin_sdk::protocol::NodeDefinition {
                     name: "custom:x".into(),
-                    is_override: false,
+                    ..lsdocs_plugin_sdk::protocol::NodeDefinition::default()
                 }],
                 ..Defines::default()
             }),
@@ -1119,6 +1308,7 @@ mod tests {
         let run = |hook: &str| HookDocumentParams {
             hook: hook.into(),
             document: doc(),
+            ..HookDocumentParams::default()
         };
         let toc = plugin.hook_document(run("toc"), &ctx).await.unwrap();
         assert!(toc.document.is_none());
@@ -1145,12 +1335,19 @@ mod tests {
         deliver(
             &plugin,
             &ctx,
+            &FormatInfo::default(),
             json!({"toc": [{"source": "a.txt", "value": 1}]}),
         )
         .await
         .unwrap();
         let all = plugin
-            .hook_project(HookProjectParams { hook: "all".into() }, &ctx)
+            .hook_project(
+                HookProjectParams {
+                    hook: "all".into(),
+                    ..HookProjectParams::default()
+                },
+                &ctx,
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -1204,5 +1401,85 @@ mod tests {
             run["collections"]["counts"][1],
             json!({"from": "dyn", "source": "b.txt", "value": {"n": 2}})
         );
+    }
+
+    #[test]
+    fn a_request_has_a_format() {
+        for (params, name) in [
+            (json!({}), "html"),
+            (json!({"format": "pdf"}), "pdf"),
+            (json!({"format": {"name": "x", "markup": "y"}}), "x"),
+        ] {
+            let mut params = params;
+            assert_eq!(params_format(&mut params).unwrap().name, name);
+            assert_eq!(params["format"]["name"], name);
+        }
+    }
+
+    #[test]
+    fn formats_are_names_or_maps() {
+        let formats =
+            render_formats(json!(["html", {"name": "pdf", "markup": "typst", "pages": false}]))
+                .unwrap();
+        assert_eq!(formats[0], RenderFormat::from("html"));
+        assert_eq!(formats[1].info().markup, "typst");
+        assert!(!formats[1].pages);
+        assert!(render_formats(json!("html")).is_err());
+        assert!(render_formats(json!([{"markup": "typst"}])).is_err());
+    }
+
+    /// A plugin that draws `custom:button` with `result`.
+    fn drawing(result: fn(Value) -> Value) -> Plugin {
+        DynamicPlugin {
+            draws: vec![(
+                "button".into(),
+                vec!["txt".into()],
+                handler(move |params, _| Ok(result(params))),
+            )],
+            ..sample()
+        }
+        .into_plugin()
+    }
+
+    async fn draw(result: fn(Value) -> Value) -> Result<Value, String> {
+        let plugin = drawing(result);
+        let setup = lsdocs_plugin_sdk::testing::setup(
+            &DynamicPlugin::default().into_plugin(),
+            InitializeParams::default(),
+        );
+        let params = json!({"format": "txt", "source": "a.txt", "nodes": [
+            {"type": "custom", "kind": "button", "children": [{"type": "text", "value": "Go"}]}]});
+        request(&plugin, &ctx(), &setup, "draw", params, Value::Null).await
+    }
+
+    #[tokio::test]
+    async fn drawings_mix_markup_and_nodes() {
+        let result = draw(|params| {
+            assert_eq!(params["source"], "a.txt");
+            assert_eq!(params["format"], json!({"name": "txt", "markup": "txt"}));
+            json!(["[", params["node"]["children"][0], "]"])
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            result["drawn"],
+            json!([[
+                {"type": "raw", "format": "txt", "value": "["},
+                {"type": "text", "value": "Go"},
+                {"type": "raw", "format": "txt", "value": "]"},
+            ]])
+        );
+        let result = draw(|_| {
+            json!({"nodes": ["x"], "dependencies": ["a.svg"],
+                "files": [{"path": "a.svg", "content": {"bytes": [1]}}]})
+        })
+        .await
+        .unwrap();
+        assert_eq!(result["files"][0]["path"], "a.svg");
+        assert_eq!(result["dependencies"], json!(["a.svg"]));
+        let result = draw(|_| Value::Null).await.unwrap();
+        assert_eq!(result["drawn"], json!([null]));
+        let err = draw(|_| json!([{"type": "text"}])).await.unwrap_err();
+        assert!(err.contains("invalid node"), "{err}");
     }
 }

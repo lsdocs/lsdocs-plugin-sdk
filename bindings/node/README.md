@@ -72,6 +72,13 @@ handler }`). `plugin.defines({ nodes, directives, roles })` declares
 definitions. Bad names, and a hook without `reads` or `writes`, throw
 `TypeError`.
 
+A build makes one format or more, and the hooks run for each. A hook that
+lists `FORMAT` in its `reads` has `ctx.format` (`{ name, markup }`), and one
+with `formats: ['html']` runs only for those. `plugin.draw({ kind: 'button',
+markups: ['html'] }, handler)` says how a node kind the plugin defines looks:
+the handler returns an array of strings in that markup and of nodes the
+renderer draws, such as the node's children.
+
 Handlers may be `async`. Types for params, results and document nodes are in
 `index.d.ts`. `@lsdocs/plugin/testing` runs handlers in-process for unit
 tests (`collections` and `stash` in the options deliver entries and set the

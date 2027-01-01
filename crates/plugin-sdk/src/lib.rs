@@ -44,11 +44,13 @@
 //! The host can also run a [`Plugin`] in-process, calling [`Plugin::parse`]
 //! and friends directly with no serialization.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 // The derive names `::lsdocs_plugin_sdk`, also from inside this crate.
@@ -57,8 +59,10 @@ extern crate self as lsdocs_plugin_sdk;
 mod cli;
 mod command;
 pub mod config;
+pub mod draw;
 pub mod fragment;
 pub mod hooks;
+pub mod html;
 pub mod links;
 pub mod shape;
 /// Derives [`shape::Shaped`] for a collection entry type; see [`shape`].
@@ -75,11 +79,12 @@ pub use lsdocs_protocol::doctree;
 use lsdocs_protocol::doctree::Value;
 use lsdocs_protocol::{
     Builtins, Capabilities, CollectionParams, CommandParams, CommandResult, CommandSpec,
-    ConfigInfo, Data, Defines, Diagnostic, DiagnosticsParams, Entry, FileContent, HookDecl,
-    HookDocumentParams, HookDocumentResult, HookProjectParams, HookProjectResult, HostParseParams,
-    InitializeParams, InitializeResult, InitializedParams, LogLevel, LogParams, PROTOCOL_VERSION,
-    ParseCapability, ParseParams, ParseResult, ProgramInfo, ProgressParams, ProjectInfo,
-    RenderCapability, RenderParams, RenderResult, SiteInfo, Syntax, notification, request,
+    ConfigInfo, Data, Defines, Diagnostic, DiagnosticsParams, DrawParams, DrawResult, Entry,
+    FileContent, FileEntry, FormatInfo, HookDecl, HookDocumentParams, HookDocumentResult,
+    HookProjectParams, HookProjectResult, HostParseParams, HostRenderParams, InitializeParams,
+    InitializeResult, InitializedParams, LogLevel, LogParams, PROTOCOL_VERSION, ParseCapability,
+    ParseParams, ParseResult, ProgramInfo, ProgressParams, ProjectInfo, RenderCapability,
+    RenderFormat, RenderParams, RenderResult, SiteInfo, Syntax, notification, request,
 };
 /// Tracing target for wire logs; enable it at TRACE level to log every
 /// protocol message.
@@ -157,8 +162,8 @@ pub trait Parser: Send + Sync + 'static {
 
 /// Turns documents into output files.
 pub trait Renderer: Send + Sync + 'static {
-    /// Output formats produced, e.g. `["html"]`.
-    fn formats(&self) -> Vec<String>;
+    /// The output formats produced, e.g. `vec!["html".into()]`.
+    fn formats(&self) -> Vec<RenderFormat>;
 
     /// The collections the renderer reads, complete before it renders
     /// (build them with [`Collection::data`]). None by default.
@@ -172,7 +177,16 @@ pub trait Renderer: Send + Sync + 'static {
         Vec::new()
     }
 
-    /// Renders one document.
+    /// The node kinds (`"custom:button"`) that the renderer draws itself
+    /// in this session, though their plugins do too. None by default.
+    fn draws_itself(&self, ctx: &Context) -> Vec<String> {
+        let _ = ctx;
+        Vec::new()
+    }
+
+    /// Renders one document. What plugins draw (see [`draw`]) already
+    /// stands in the place of their nodes; the files it names are
+    /// [`Context::drawn_files`].
     fn render(
         &self,
         params: RenderParams,
@@ -209,7 +223,8 @@ impl<T: Parser> DynParser for T {
 }
 
 trait DynRenderer: Send + Sync {
-    fn formats(&self) -> Vec<String>;
+    fn formats(&self) -> Vec<RenderFormat>;
+    fn draws_itself(&self, ctx: &Context) -> Vec<String>;
     fn reads(&self) -> Vec<Data>;
     fn writes(&self) -> Vec<Data>;
     fn render<'a>(
@@ -220,8 +235,11 @@ trait DynRenderer: Send + Sync {
 }
 
 impl<T: Renderer> DynRenderer for T {
-    fn formats(&self) -> Vec<String> {
+    fn formats(&self) -> Vec<RenderFormat> {
         Renderer::formats(self)
+    }
+    fn draws_itself(&self, ctx: &Context) -> Vec<String> {
+        Renderer::draws_itself(self, ctx)
     }
     fn reads(&self) -> Vec<Data> {
         Renderer::reads(self)
@@ -253,6 +271,7 @@ pub struct Plugin {
     cache_key: Option<CacheKey>,
     defines: Option<DefinesFn>,
     hooks: Vec<Registered>,
+    draws: Vec<draw::Registered>,
     settings: Option<SettingsFn>,
     output_prefix: Option<PrefixFn>,
     commands: Vec<command::Registered>,
@@ -324,6 +343,7 @@ impl Plugin {
             cache_key: None,
             defines: None,
             hooks: Vec::new(),
+            draws: Vec::new(),
             settings: None,
             output_prefix: None,
             commands: Vec::new(),
@@ -437,6 +457,19 @@ impl Plugin {
         self
     }
 
+    /// Draws the nodes of the plugin's kind `custom:<kind>` in `markups`
+    /// (`"html"`, `"latex"`, `"typst"`), for every renderer that writes
+    /// one of them (see [`draw`]). [`Plugin::defines`] must define the
+    /// kind, or [`Plugin::setup`] fails.
+    pub fn draw(mut self, kind: &str, markups: &[&str], handler: impl draw::Draw) -> Self {
+        self.draws.push(draw::Registered {
+            kind: format!("custom:{kind}"),
+            markups: markups.iter().map(|&m| m.to_owned()).collect(),
+            handler: Box::new(handler),
+        });
+        self
+    }
+
     /// Adds a parser.
     pub fn parser(mut self, parser: impl Parser) -> Self {
         self.parser = Some(Box::new(parser));
@@ -508,6 +541,15 @@ impl Plugin {
     pub fn setup(&self, params: &InitializeParams) -> Result<Setup, String> {
         if let Some(renderer) = &self.renderer {
             hooks::check_render(&renderer.reads(), &renderer.writes())?;
+            for format in renderer.formats() {
+                if !RenderFormat::is_valid_name(&format.name) {
+                    return Err(format!(
+                        "the format name `{}` is not valid (lowercase letters, digits and `-`, \
+                         starting with a letter)",
+                        format.name
+                    ));
+                }
+            }
         }
         command::check(&self.commands)?;
         let loaded = match &self.settings {
@@ -532,7 +574,34 @@ impl Plugin {
             setup.output_prefix = prefix;
         }
         self.check_hooks(&setup)?;
+        self.check_draws(&setup)?;
         Ok(setup)
+    }
+
+    /// Fails if the plugin draws a kind it does not define, or one twice
+    /// in the same markup.
+    fn check_draws(&self, setup: &Setup) -> Result<(), String> {
+        if self.draws.is_empty() {
+            return Ok(());
+        }
+        let defines = self.defines_for(setup);
+        for (i, draw) in self.draws.iter().enumerate() {
+            if !defines.nodes.iter().any(|n| n.name == draw.kind) {
+                return Err(format!(
+                    "the plugin draws `{}`, which it does not define",
+                    draw.kind
+                ));
+            }
+            for markup in &draw.markups {
+                if self.draws[..i]
+                    .iter()
+                    .any(|d| d.kind == draw.kind && d.markups.contains(markup))
+                {
+                    return Err(format!("`{}` is drawn twice in `{markup}`", draw.kind));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Fails if the hooks declared for `setup` have duplicate ids or
@@ -623,10 +692,17 @@ impl Plugin {
 
     /// What the plugin defines in the session `setup` starts.
     fn defines_for(&self, setup: &Setup) -> Defines {
-        self.defines
+        let mut defines = self
+            .defines
             .as_ref()
             .map(|defines| defines(setup))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        for node in &mut defines.nodes {
+            for draw in self.draws.iter().filter(|d| d.kind == node.name) {
+                node.draws.extend(draw.markups.iter().cloned());
+            }
+        }
+        defines
     }
 
     /// The hook `id` and its declaration in the session of `ctx`.
@@ -648,7 +724,7 @@ impl Plugin {
         ctx: &Context,
     ) -> PluginResult<HookDocumentResult> {
         let (run, decl) = self.find_hook(&params.hook, ctx)?;
-        let ctx = ctx.reading(&decl.reads);
+        let ctx = ctx.working(&decl.reads, &params.format, false);
         match run {
             HookFn::Document(run) => run.run(params.document, &decl, &ctx).await,
             HookFn::Project(_) => Err(PluginError::new(format!(
@@ -666,7 +742,7 @@ impl Plugin {
         ctx: &Context,
     ) -> PluginResult<HookProjectResult> {
         let (run, decl) = self.find_hook(&params.hook, ctx)?;
-        let ctx = ctx.reading(&decl.reads);
+        let ctx = ctx.working(&decl.reads, &params.format, false);
         match run {
             HookFn::Project(run) => run.run(&decl, &ctx).await,
             HookFn::Document(_) => Err(PluginError::new(format!(
@@ -677,10 +753,11 @@ impl Plugin {
     }
 
     /// Keeps a collection's entries for the hooks and the renderer that
-    /// read it (see [`Context::entries`]), replacing any entries delivered
-    /// before under that name.
+    /// read it in the same format (see [`Context::entries`]), replacing any
+    /// entries delivered before under that name.
     pub async fn collection(&self, params: CollectionParams, ctx: &Context) -> PluginResult<()> {
-        ctx.collections.deliver(params.name, params.entries);
+        ctx.collections
+            .deliver(&params.format.name, params.name, params.entries);
         Ok(())
     }
 
@@ -697,6 +774,7 @@ impl Plugin {
             session.site = Arc::new(site);
         }
         session.output_prefix = params.output_prefix;
+        session.drawn = Arc::new(params.drawn);
     }
 
     /// The answer to `initialize`.
@@ -718,11 +796,39 @@ impl Plugin {
             .await
     }
 
-    /// Renders a document. Fails if the plugin has no renderer.
-    pub async fn render(&self, params: RenderParams, ctx: &Context) -> PluginResult<RenderResult> {
+    /// Renders a document, once the nodes that plugins draw in the
+    /// format's markup are drawn. Fails if the plugin has no renderer.
+    pub async fn render(
+        &self,
+        mut params: RenderParams,
+        ctx: &Context,
+    ) -> PluginResult<RenderResult> {
         let renderer = self.renderer.as_ref().ok_or_else(|| missing("renderer"))?;
-        let ctx = ctx.reading(&renderer.reads());
-        renderer.render(params, &ctx).await
+        let mut ctx = ctx.working(&renderer.reads(), &params.format, true);
+        let drawn = ctx.drawn(&params.format.markup);
+        if drawn.is_empty() {
+            return renderer.render(params, &ctx).await;
+        }
+        let drawing = draw::replace(
+            &mut params.document.children,
+            &params.document.source,
+            &drawn,
+            renderer.draws_itself(&ctx),
+            &params.format,
+            &ctx,
+        )
+        .await?;
+        ctx.drawn_files = drawing.files.into();
+        let mut result = renderer.render(params, &ctx).await?;
+        result.diagnostics.splice(0..0, drawing.diagnostics);
+        result.dependencies.extend(drawing.dependencies);
+        Ok(result)
+    }
+
+    /// Draws nodes of the kinds the plugin draws (see [`Plugin::draw`]).
+    pub async fn draw_nodes(&self, params: DrawParams, ctx: &Context) -> PluginResult<DrawResult> {
+        let ctx = ctx.working(&[], &params.format, true);
+        draw::answer(&self.draws, params, &ctx).await
     }
 }
 
@@ -757,6 +863,13 @@ pub trait EventSink: Send + Sync + 'static {
         let _ = params;
         Box::pin(async { Err("parsing through the host is not available here".to_owned()) })
     }
+
+    /// Asks the host for what stands for nodes that plugins draw
+    /// (`host/render`). The default says it cannot.
+    fn render(&self, params: HostRenderParams) -> BoxFuture<'_, Result<DrawResult, String>> {
+        let _ = params;
+        Box::pin(async { Err("drawing through the host is not available here".to_owned()) })
+    }
 }
 
 /// The parts of a session `initialized` may change.
@@ -764,6 +877,8 @@ pub trait EventSink: Send + Sync + 'static {
 struct Session {
     site: Arc<SiteInfo>,
     output_prefix: Option<String>,
+    /// By markup, the kinds that plugins draw.
+    drawn: Arc<BTreeMap<String, Vec<String>>>,
 }
 
 /// What a plugin operation can see and do besides its params: the project
@@ -780,6 +895,12 @@ pub struct Context {
     /// The collections the running hook (or the renderer) declares it
     /// reads.
     reads: Arc<[String]>,
+    /// The format of the request.
+    format: Arc<FormatInfo>,
+    /// Whether what runs may ask for the format.
+    reads_format: bool,
+    /// The files that what plugins drew on the page names.
+    drawn_files: Arc<[FileEntry]>,
     /// The plugin's collections no configured plugin reads.
     unread: Arc<Mutex<Vec<String>>>,
     stash: Arc<Stash>,
@@ -803,10 +924,14 @@ impl Context {
             session: Arc::new(RwLock::new(Session {
                 site: Arc::new(setup.params.site.clone()),
                 output_prefix: None,
+                drawn: Arc::default(),
             })),
             setup: Arc::new(setup.clone()),
             collections: Arc::default(),
             reads: Arc::new([]),
+            format: Arc::default(),
+            reads_format: false,
+            drawn_files: Arc::new([]),
             unread: Arc::default(),
             stash: Arc::new(Stash {
                 dir: (!setup.params.stash.is_empty()).then(|| PathBuf::from(&setup.params.stash)),
@@ -814,13 +939,58 @@ impl Context {
         }
     }
 
-    /// This context for running a hook or the renderer that reads
-    /// `reads`: it may read the collections they name.
-    fn reading(&self, reads: &[Data]) -> Self {
+    /// This context for a request for `format` that reads `reads`: it may
+    /// read the collections they name, and the format if they do or
+    /// `reads_format` says so.
+    fn working(&self, reads: &[Data], format: &FormatInfo, reads_format: bool) -> Self {
         Self {
             reads: hooks::collections_read(reads).into(),
+            reads_format: reads_format || reads.iter().any(|d| matches!(d, Data::Format(_))),
+            format: if *self.format == *format {
+                Arc::clone(&self.format)
+            } else {
+                Arc::new(format.clone())
+            },
+            drawn_files: Arc::new([]),
             ..self.clone()
         }
+    }
+
+    /// The format the request is for. A hook has it only if it declares
+    /// [`Hook::reads_format`], as its result may otherwise be used for
+    /// other formats; a renderer and a [`draw::Draw`] always have it.
+    pub fn format(&self) -> PluginResult<&FormatInfo> {
+        if self.reads_format {
+            Ok(&self.format)
+        } else {
+            Err(PluginError::new(
+                "the hook does not declare that it reads the format (`Hook::reads_format`, or \
+                 `FORMAT` in its `reads`)",
+            ))
+        }
+    }
+
+    /// For a renderer: the files that what plugins drew on this page names
+    /// by their paths (see [`draw::Drawing::file`]).
+    pub fn drawn_files(&self) -> &[FileEntry] {
+        &self.drawn_files
+    }
+
+    /// The kinds that plugins draw in `markup`.
+    fn drawn(&self, markup: &str) -> Vec<String> {
+        self.session
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drawn
+            .get(markup)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Sends a `host/render` request. The SDK does it for a renderer
+    /// before [`Renderer::render`].
+    pub(crate) async fn host_render(&self, params: HostRenderParams) -> PluginResult<DrawResult> {
+        self.events.render(params).await.map_err(PluginError::new)
     }
 
     /// The entries of a collection the running hook (or the renderer)
@@ -834,16 +1004,18 @@ impl Context {
         c: &Collection<T>,
     ) -> PluginResult<Arc<Vec<EntryOf<T>>>> {
         self.check_reads(c.name())?;
-        self.collections.read(c)
+        self.collections.read(&self.format.name, c)
     }
 
     /// [`Context::entries`] for a collection known only by name: the
     /// delivered entries as they are, without decoding.
     pub fn entries_value(&self, name: &str) -> PluginResult<Arc<Vec<Entry>>> {
         self.check_reads(name)?;
-        self.collections.raw(name).ok_or_else(|| {
-            PluginError::new(format!("the collection `{name}` has not been delivered"))
-        })
+        self.collections
+            .raw(&self.format.name, name)
+            .ok_or_else(|| {
+                PluginError::new(format!("the collection `{name}` has not been delivered"))
+            })
     }
 
     fn check_reads(&self, name: &str) -> PluginResult<()> {
@@ -991,6 +1163,57 @@ impl Context {
     }
 }
 
+/// Writes `bytes` to `path`, creating its directories, so that nobody reads
+/// a part of them. A file with that content already is not touched: it may
+/// be read at the same time, which Windows can refuse while it is replaced.
+fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    // One at a time: of two that write the same file, the second finds it.
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    match std::fs::metadata(path) {
+        Ok(old) => {
+            let same_size = old.len() == bytes.len() as u64;
+            if same_size && std::fs::read(path).is_ok_and(|old| old == bytes) {
+                return Ok(());
+            }
+        }
+        // Nobody reads a new file before this returns, and a temporary one
+        // would take twice the time.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            return std::fs::write(path, bytes);
+        }
+        Err(e) => return Err(e),
+    }
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(format!(
+        ".{}-{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let temporary = path.with_file_name(name);
+    let result = std::fs::write(&temporary, bytes).and_then(|()| {
+        // Windows refuses to replace a file while some programs read it.
+        let mut tries = 0;
+        loop {
+            match std::fs::rename(&temporary, path) {
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && tries < 50 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                done => return done,
+            }
+        }
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
+}
+
 /// A plugin's stash: a directory of its own for files it makes during the
 /// build, kept between builds. Files in it reach other plugins as
 /// [`shape::File`] values, through collections (the host's
@@ -1017,6 +1240,11 @@ impl Stash {
     /// Writes `bytes` to `path` in the stash, creating its directories,
     /// and returns the [`shape::File`] naming it. `path` is relative, with
     /// `/` separators, and may not leave the stash.
+    ///
+    /// The stash is the same for all the formats of a build, which may run
+    /// at once, and is kept for the next one: a file whose content depends
+    /// on the format needs a name of its own, such as one with a digest of
+    /// its content.
     pub fn write(&self, path: &str, bytes: &[u8]) -> PluginResult<shape::File> {
         let dir = self
             .dir
@@ -1034,10 +1262,7 @@ impl Stash {
             )));
         }
         let full = dir.join(relative);
-        if let Some(parent) = full.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&full, bytes)?;
+        write_whole(&full, bytes)?;
         Ok(shape::File(FileContent::Stash(path.to_owned())))
     }
 
@@ -1082,6 +1307,15 @@ impl EventSink for PeerSink {
         Box::pin(async move {
             self.0
                 .request::<request::HostParse>(&params)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    fn render(&self, params: HostRenderParams) -> BoxFuture<'_, Result<DrawResult, String>> {
+        Box::pin(async move {
+            self.0
+                .request::<request::HostRender>(&params)
                 .await
                 .map_err(|e| e.to_string())
         })
@@ -1229,6 +1463,90 @@ pub mod testing {
     /// diagnostics) are dropped.
     pub fn context(setup: &Setup) -> Context {
         Context::new(Arc::new(Discard), setup)
+    }
+
+    /// [`context`] for a build of `format`: [`run`] runs the hooks for it.
+    pub fn context_for(setup: &Setup, format: FormatInfo) -> Context {
+        Context {
+            format: Arc::new(format),
+            ..context(setup)
+        }
+    }
+
+    /// Answers `host/render` with the given plugins; events are dropped.
+    struct WithDrawers {
+        /// Each with a context of its own.
+        plugins: Vec<(Plugin, Context)>,
+    }
+
+    impl EventSink for WithDrawers {
+        fn send(&self, _event: Event) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+
+        fn render(&self, params: HostRenderParams) -> BoxFuture<'_, Result<DrawResult, String>> {
+            Box::pin(async move {
+                let markup = params.format.markup.clone();
+                let drawer = |kind: &str| {
+                    self.plugins.iter().position(|(p, ctx)| {
+                        draws(p, &ctx.setup)
+                            .any(|(name, markups)| name == kind && markups.contains(&markup))
+                    })
+                };
+                draw::in_rounds(params, drawer, |i, params| async move {
+                    let (plugin, ctx) = &self.plugins[i];
+                    plugin
+                        .draw_nodes(params, ctx)
+                        .await
+                        .map_err(|e| e.to_string())
+                })
+                .await
+            })
+        }
+    }
+
+    /// The kinds `plugin` draws, each with its markups.
+    fn draws(plugin: &Plugin, setup: &Setup) -> impl Iterator<Item = (String, Vec<String>)> {
+        plugin
+            .defines_for(setup)
+            .nodes
+            .into_iter()
+            .map(|n| (n.name, n.draws))
+    }
+
+    /// A context for `initialize` for testing the renderer `plugin` with
+    /// what `others` draw, as the host would have them draw it. Each of
+    /// them gets the same params, without the settings.
+    #[allow(clippy::panic)]
+    pub fn context_with_plugins(plugin: &Plugin, setup: &Setup, others: Vec<Plugin>) -> Context {
+        let others: Vec<(Plugin, Context)> = others
+            .into_iter()
+            .map(|other| {
+                let setup = Setup::with_settings(setup.params.clone(), Value::Null);
+                other
+                    .check_draws(&setup)
+                    .unwrap_or_else(|e| panic!("{}: {e}", other.name));
+                let ctx = context(&setup);
+                (other, ctx)
+            })
+            .collect();
+        let mut drawn: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (other, ctx) in &others {
+            for (kind, markups) in draws(other, &ctx.setup) {
+                for markup in markups {
+                    drawn.entry(markup).or_default().push(kind.clone());
+                }
+            }
+        }
+        let ctx = Context::new(Arc::new(WithDrawers { plugins: others }), setup);
+        plugin.initialized(
+            InitializedParams {
+                drawn,
+                ..InitializedParams::default()
+            },
+            &ctx,
+        );
+        ctx
     }
 
     /// The setup `plugin` gets for `params`: its loader reads its settings
@@ -1441,6 +1759,8 @@ pub mod testing {
         // Stage, then priority, as the host orders hooks; the sort is
         // stable, so declaration order decides a tie.
         let mut decls = plugin.hook_decls(&ctx.setup);
+        let format = &*ctx.format;
+        decls.retain(|d| d.runs_for(&format.name));
         decls.sort_by_key(|d| (d.stage, d.priority));
         // Collections nobody writes are delivered empty, as the host does.
         let written: Vec<String> = decls
@@ -1453,6 +1773,7 @@ pub mod testing {
                     let params = CollectionParams {
                         name,
                         entries: vec![],
+                        format: format.clone(),
                     };
                     plugin.collection(params, ctx).await?;
                 }
@@ -1480,6 +1801,7 @@ pub mod testing {
                                 HookDocumentParams {
                                     hook: decl.id.clone(),
                                     document: document.clone(),
+                                    format: format.clone(),
                                 },
                                 ctx,
                             )
@@ -1500,7 +1822,13 @@ pub mod testing {
                 }
                 Scope::Project => {
                     let result = plugin
-                        .hook_project(HookProjectParams { hook: decl.id }, ctx)
+                        .hook_project(
+                            HookProjectParams {
+                                hook: decl.id,
+                                format: format.clone(),
+                            },
+                            ctx,
+                        )
                         .await?;
                     stamp(&mut out.collections, &from, None, result.entries);
                     out.project_diagnostics.extend(result.diagnostics);
@@ -1511,7 +1839,14 @@ pub mod testing {
             for name in writes {
                 let entries = out.collections.get(&name).cloned().unwrap_or_default();
                 plugin
-                    .collection(CollectionParams { name, entries }, ctx)
+                    .collection(
+                        CollectionParams {
+                            name,
+                            entries,
+                            format: format.clone(),
+                        },
+                        ctx,
+                    )
                     .await?;
             }
         }
@@ -1686,6 +2021,11 @@ fn router(plugin: Arc<Plugin>) -> Router {
     if plugin.renderer.is_some() {
         route!(request::Render, render);
     }
+    if !plugin.draws.is_empty() {
+        route!(request::Draw, draw_nodes);
+        // The plugin may be rendering, waiting for what it draws itself.
+        router = router.nested::<request::Draw>();
+    }
     if !plugin.commands.is_empty() {
         let plugin = plugin.clone();
         let session = session.clone();
@@ -1799,7 +2139,7 @@ mod tests {
     struct Html;
 
     impl Renderer for Html {
-        fn formats(&self) -> Vec<String> {
+        fn formats(&self) -> Vec<RenderFormat> {
             vec!["html".into()]
         }
 
@@ -1826,6 +2166,7 @@ mod tests {
                 reads: vec![Data::Node("text".into())],
                 writes: vec![Data::Node("text".into())],
                 priority: 500,
+                formats: vec![],
             }]
         );
         assert_eq!(
@@ -1835,7 +2176,7 @@ mod tests {
 
         // A renderer adds the render capability and no hook.
         let caps = Plugin::new("site", "1.0.0").renderer(Html).capabilities();
-        assert_eq!(caps.render.unwrap().formats, ["html"]);
+        assert_eq!(caps.render.unwrap().formats, ["html".into()]);
         assert!(caps.hooks.is_empty());
     }
 
@@ -1859,6 +2200,7 @@ mod tests {
                 HookDocumentParams {
                     hook: "upper".into(),
                     document: doc(),
+                    ..HookDocumentParams::default()
                 },
                 &ctx,
             )
@@ -1876,7 +2218,7 @@ mod tests {
             .render(
                 RenderParams {
                     document: doc(),
-                    format: "html".into(),
+                    format: FormatInfo::default(),
                 },
                 &ctx,
             )
@@ -1945,6 +2287,7 @@ mod tests {
             .request::<request::HookDocument>(&HookDocumentParams {
                 hook: "upper".into(),
                 document: doc(),
+                ..HookDocumentParams::default()
             })
             .await
             .unwrap();
@@ -1968,7 +2311,7 @@ mod tests {
         let render = host
             .request::<request::Render>(&RenderParams {
                 document: doc(),
-                format: "html".into(),
+                format: FormatInfo::default(),
             })
             .await;
         assert!(
@@ -2077,6 +2420,7 @@ mod tests {
                 reads,
                 writes,
                 priority: 500,
+                formats: vec![],
             }
         }
 
@@ -2171,10 +2515,18 @@ mod tests {
             testing::context(&testing::setup(plugin, InitializeParams::default()))
         }
 
+        fn run_project(hook: &str) -> HookProjectParams {
+            HookProjectParams {
+                hook: hook.into(),
+                ..HookProjectParams::default()
+            }
+        }
+
         fn run_doc(hook: &str) -> HookDocumentParams {
             HookDocumentParams {
                 hook: hook.into(),
                 document: doc(),
+                ..HookDocumentParams::default()
             }
         }
 
@@ -2448,6 +2800,7 @@ mod tests {
             reader
                 .collection(
                     CollectionParams {
+                        format: FormatInfo::default(),
                         name: "nav-tree".into(),
                         entries: vec![Entry {
                             from: "nav".into(),
@@ -2488,7 +2841,7 @@ mod tests {
                 Gen,
             );
             let result = plugin
-                .hook_project(HookProjectParams { hook: "gen".into() }, &ctx_for(&plugin))
+                .hook_project(run_project("gen"), &ctx_for(&plugin))
                 .await
                 .unwrap();
             assert_eq!(result.entries["nav-tree"], [json!(["A"])]);
@@ -2502,10 +2855,7 @@ mod tests {
                 Gen,
             );
             let err = undeclared
-                .hook_project(
-                    HookProjectParams { hook: "gen".into() },
-                    &ctx_for(&undeclared),
-                )
+                .hook_project(run_project("gen"), &ctx_for(&undeclared))
                 .await
                 .unwrap_err();
             assert!(err.message().contains("documents"), "{err}");
@@ -2735,7 +3085,7 @@ mod tests {
                 .unwrap_err();
             assert!(err.message().contains("nope"), "{err}");
             let err = plugin
-                .hook_project(HookProjectParams { hook: "toc".into() }, &ctx)
+                .hook_project(run_project("toc"), &ctx)
                 .await
                 .unwrap_err();
             assert!(err.message().contains("toc"), "{err}");
@@ -2790,13 +3140,14 @@ mod tests {
                 .unwrap();
             assert_eq!(result.metadata.unwrap()["toc"], json!(["a.txt"]));
             host.request::<request::Collection>(&CollectionParams {
+                format: FormatInfo::default(),
                 name: "nav-tree".into(),
                 entries: vec![],
             })
             .await
             .unwrap();
             let unknown = host
-                .request::<request::HookProject>(&HookProjectParams { hook: "x".into() })
+                .request::<request::HookProject>(&run_project("x"))
                 .await;
             assert!(
                 matches!(&unknown, Err(Error::Remote(e)) if e.code == ErrorCode::INTERNAL_ERROR),
@@ -2814,6 +3165,88 @@ mod tests {
                 std::env::temp_dir().join(format!("lsdocs-sdk-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             dir
+        }
+
+        /// Runs `write` on a few threads at once, and `read` until they end.
+        fn at_once(write: impl Fn(u8) + Sync, read: impl Fn()) {
+            std::thread::scope(|scope| {
+                let writers: Vec<_> = (1..4)
+                    .map(|n| {
+                        let write = &write;
+                        scope.spawn(move || write(n))
+                    })
+                    .collect();
+                while writers.iter().any(|w| !w.is_finished()) {
+                    read();
+                }
+            });
+        }
+
+        /// Requests of several formats may write the same file at once,
+        /// while one of them has it read already.
+        #[test]
+        fn the_same_stash_file_is_not_touched() {
+            let dir = temp_dir("stash-same");
+            let stash = Stash::new(&dir);
+            for n in 0..30 {
+                let path = format!("{n}.css");
+                at_once(
+                    |_| {
+                        stash.write(&path, &vec![n; 300_000]).unwrap();
+                        let bytes = std::fs::read(dir.join(&path)).unwrap();
+                        assert_eq!(bytes, vec![n; 300_000]);
+                    },
+                    || {},
+                );
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// Should they differ, who reads it gets all of what one wrote.
+        #[test]
+        fn stash_files_are_whole() {
+            let dir = temp_dir("stash-whole");
+            let stash = Stash::new(&dir);
+            let content = |n: u8| vec![n; 300_000];
+            stash.write("a/b.css", &content(0)).unwrap();
+            at_once(
+                |n| {
+                    for i in 0..30 {
+                        stash.write("a/b.css", &content(n + i % 2)).unwrap();
+                    }
+                },
+                || {
+                    // Windows may refuse it while it is replaced.
+                    if let Ok(bytes) = std::fs::read(dir.join("a/b.css")) {
+                        assert_eq!(bytes.len(), 300_000);
+                        assert!(bytes.iter().all(|b| *b == bytes[0]));
+                    }
+                },
+            );
+            // Nothing else is left there.
+            assert_eq!(std::fs::read_dir(dir.join("a")).unwrap().count(), 1);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn a_format_has_a_valid_name() {
+            struct Named(&'static str);
+            impl Renderer for Named {
+                fn formats(&self) -> Vec<RenderFormat> {
+                    vec![self.0.into()]
+                }
+                async fn render(&self, _: RenderParams, _: &Context) -> PluginResult<RenderResult> {
+                    Ok(RenderResult::default())
+                }
+            }
+            let setup = |name| {
+                Plugin::new("p", "0")
+                    .renderer(Named(name))
+                    .setup(&InitializeParams::default())
+            };
+            assert!(setup("one-page").is_ok());
+            let err = setup("../up").map(|_| ()).unwrap_err();
+            assert!(err.contains("`../up`"), "{err}");
         }
 
         #[test]
@@ -2928,6 +3361,7 @@ mod tests {
                         base_url: Some("https://x.org/2.1/".into()),
                     }),
                     output_prefix: Some("2.1".into()),
+                    ..InitializedParams::default()
                 },
                 &ctx,
             );
@@ -3017,7 +3451,7 @@ mod tests {
             }
             struct Html(Vec<Data>);
             impl Renderer for Html {
-                fn formats(&self) -> Vec<String> {
+                fn formats(&self) -> Vec<RenderFormat> {
                     vec!["html".into()]
                 }
                 fn reads(&self) -> Vec<Data> {
@@ -3049,7 +3483,7 @@ mod tests {
         async fn renderers_read_declared_collections() {
             struct Html;
             impl Renderer for Html {
-                fn formats(&self) -> Vec<String> {
+                fn formats(&self) -> Vec<RenderFormat> {
                     vec!["html".into()]
                 }
                 fn reads(&self) -> Vec<Data> {
@@ -3071,6 +3505,7 @@ mod tests {
             plugin
                 .collection(
                     CollectionParams {
+                        format: FormatInfo::default(),
                         name: "nav-tree".into(),
                         entries: vec![Entry {
                             from: "nav".into(),
@@ -3086,13 +3521,174 @@ mod tests {
                 .render(
                     RenderParams {
                         document: doc(),
-                        format: "html".into(),
+                        format: FormatInfo::default(),
                     },
                     &ctx,
                 )
                 .await
                 .unwrap();
             assert_eq!(result.entries["summary"], [json!("A,B")]);
+        }
+
+        fn pdf() -> FormatInfo {
+            FormatInfo {
+                name: "pdf".into(),
+                markup: "typst".into(),
+            }
+        }
+
+        fn nav_for(format: FormatInfo, title: &str) -> CollectionParams {
+            CollectionParams {
+                name: "nav-tree".into(),
+                entries: vec![Entry {
+                    from: "nav".into(),
+                    source: None,
+                    value: json!([title]),
+                }],
+                format,
+            }
+        }
+
+        /// Sets `nav` to what it reads, after a while.
+        struct ReadNav;
+        impl InspectDocument for ReadNav {
+            async fn run(
+                &self,
+                _doc: &Document,
+                out: &mut DocumentOutput,
+                ctx: &Context,
+            ) -> PluginResult<()> {
+                let before = ctx.entries(&NAV_TREE)?[0].value.clone();
+                tokio::task::yield_now().await;
+                assert_eq!(before, ctx.entries(&NAV_TREE)?[0].value);
+                out.set_metadata("nav", &before)
+            }
+        }
+
+        fn nav_reader() -> Plugin {
+            Plugin::new("reader", "0").hook(
+                Hook::document("read", Stage::Layout)
+                    .reads(&NAV_TREE)
+                    .writes_metadata(&["nav"]),
+                ReadNav,
+            )
+        }
+
+        async fn read_nav(plugin: &Plugin, ctx: &Context, format: FormatInfo) -> Value {
+            let params = HookDocumentParams {
+                format,
+                ..run_doc("read")
+            };
+            let result = plugin.hook_document(params, ctx).await.unwrap();
+            result.metadata.unwrap()["nav"].clone()
+        }
+
+        #[tokio::test]
+        async fn collections_are_kept_by_format() {
+            let plugin = nav_reader();
+            let ctx = ctx_for(&plugin);
+            let html = FormatInfo::default;
+            for params in [nav_for(html(), "web"), nav_for(pdf(), "book")] {
+                plugin.collection(params, &ctx).await.unwrap();
+            }
+            assert_eq!(read_nav(&plugin, &ctx, html()).await, json!(["web"]));
+            assert_eq!(read_nav(&plugin, &ctx, pdf()).await, json!(["book"]));
+            plugin
+                .collection(nav_for(pdf(), "second"), &ctx)
+                .await
+                .unwrap();
+            assert_eq!(read_nav(&plugin, &ctx, html()).await, json!(["web"]));
+            assert_eq!(read_nav(&plugin, &ctx, pdf()).await, json!(["second"]));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn concurrent_hooks_read_their_own() {
+            let plugin = Arc::new(nav_reader());
+            let ctx = ctx_for(&plugin);
+            for params in [
+                nav_for(FormatInfo::default(), "html"),
+                nav_for(pdf(), "pdf"),
+            ] {
+                plugin.collection(params, &ctx).await.unwrap();
+            }
+            let mut runs = tokio::task::JoinSet::new();
+            for i in 0..100 {
+                let (plugin, ctx) = (plugin.clone(), ctx.clone());
+                let format = if i % 2 == 0 {
+                    FormatInfo::default()
+                } else {
+                    pdf()
+                };
+                runs.spawn(async move {
+                    let name = format.name.clone();
+                    (read_nav(&plugin, &ctx, format).await, name)
+                });
+            }
+            while let Some(run) = runs.join_next().await {
+                let (read, format) = run.unwrap();
+                assert_eq!(read, json!([format]));
+            }
+        }
+
+        #[tokio::test]
+        async fn format_needs_a_declaration() {
+            struct Ask;
+            impl InspectDocument for Ask {
+                async fn run(
+                    &self,
+                    _doc: &Document,
+                    out: &mut DocumentOutput,
+                    ctx: &Context,
+                ) -> PluginResult<()> {
+                    out.set_metadata("format", &ctx.format()?.markup)
+                }
+            }
+            let hook = || Hook::document("ask", Stage::Layout).writes_metadata(&["format"]);
+            let run = |hook| async move {
+                let plugin = Plugin::new("ask", "0").hook(hook, Ask);
+                let params = HookDocumentParams {
+                    format: pdf(),
+                    ..run_doc("ask")
+                };
+                plugin.hook_document(params, &ctx_for(&plugin)).await
+            };
+            let err = run(hook()).await.unwrap_err();
+            assert!(err.message().contains("reads_format"), "{err}");
+            let result = run(hook().reads_format()).await.unwrap();
+            assert_eq!(result.metadata.unwrap()["format"], json!("typst"));
+        }
+
+        #[test]
+        fn a_hook_declares_its_formats() {
+            let plugin = Plugin::new("x", "0").hook(
+                Hook::document("read", Stage::Layout)
+                    .reads(&NAV_TREE)
+                    .writes_metadata(&["nav"])
+                    .formats(&["html"]),
+                ReadNav,
+            );
+            let caps = serde_json::to_value(plugin.capabilities()).unwrap();
+            assert_eq!(caps["hooks"][0]["formats"], json!(["html"]));
+        }
+
+        #[tokio::test]
+        async fn testing_runs_the_hooks_of_its_format() {
+            let plugin = Plugin::new("count", "0").hook(
+                Hook::document("count", Stage::Edit)
+                    .writes(&COUNTS)
+                    .formats(&["html"]),
+                Count,
+            );
+            let setup = testing::setup(&plugin, InitializeParams::default());
+            let docs = || vec![Document::new("a.md")];
+            let run = testing::run(&plugin, &testing::context(&setup), docs())
+                .await
+                .unwrap();
+            assert_eq!(run.entries("counts").len(), 1);
+            let run = testing::run(&plugin, &testing::context_for(&setup, pdf()), docs())
+                .await
+                .unwrap();
+            assert_eq!(run.entries("counts").len(), 0);
         }
     }
 }

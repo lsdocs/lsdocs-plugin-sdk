@@ -1,6 +1,6 @@
 //! The symmetric RPC endpoint.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -33,7 +33,8 @@ pub struct Options {
     /// with [`Error::Timeout`] and being cancelled. `None` waits forever.
     pub request_timeout: Option<Duration>,
     /// Most incoming requests handled at once; further ones wait. `None` is
-    /// unlimited. Notifications are not limited.
+    /// unlimited. Notifications are not limited, and the requests of
+    /// [`Router::nested`] have a limit of their own of the same size.
     pub max_concurrency: Option<usize>,
     /// Outgoing frames queued before senders wait.
     pub send_queue: usize,
@@ -58,6 +59,7 @@ impl Default for Options {
 #[derive(Clone, Default)]
 pub struct Router {
     requests: HashMap<String, RequestHandler>,
+    nested: HashSet<&'static str>,
     notifications: HashMap<String, NotificationHandler>,
 }
 
@@ -107,6 +109,14 @@ impl Router {
             },
         );
         self.requests.insert(R::METHOD.to_owned(), handler);
+        self
+    }
+
+    /// Counts request `R` apart from the others for
+    /// [`Options::max_concurrency`]: for one that may come while a handler
+    /// waits for the other side, which would otherwise wait forever.
+    pub fn nested<R: Request>(mut self) -> Self {
+        self.nested.insert(R::METHOD);
         self
     }
 
@@ -358,9 +368,15 @@ impl Connection {
         let mut reader = FramedRead::new(transport.reader, transport::codec(options.max_frame_len));
         let writer = FramedWrite::new(transport.writer, transport::codec(options.max_frame_len));
         let write_task = tokio::spawn(write_loop(writer, rx, peer.clone()));
-        let limit = options
-            .max_concurrency
-            .map(|n| Arc::new(Semaphore::new(n.max(1))));
+        let limit = || {
+            options
+                .max_concurrency
+                .map(|n| Arc::new(Semaphore::new(n.max(1))))
+        };
+        let limits = Limits {
+            requests: limit(),
+            nested: limit(),
+        };
         let mut running = Running {
             tasks: JoinSet::new(),
             by_request: HashMap::new(),
@@ -375,7 +391,7 @@ impl Connection {
                     Some(Ok(frame)) => {
                         let frame = frame.freeze();
                         crate::trace::frame("recv", &frame);
-                        dispatch(frame, &peer, &router, &limit, &mut running).await;
+                        dispatch(frame, &peer, &router, &limits, &mut running).await;
                     }
                 },
                 Some(joined) = running.tasks.join_next_with_id(), if !running.tasks.is_empty() => {
@@ -417,11 +433,18 @@ impl Connection {
     }
 }
 
+/// How many incoming requests are handled at once.
+struct Limits {
+    requests: Option<Arc<Semaphore>>,
+    /// Those of [`Router::nested`].
+    nested: Option<Arc<Semaphore>>,
+}
+
 async fn dispatch(
     frame: Bytes,
     peer: &Peer,
     router: &Router,
-    limit: &Option<Arc<Semaphore>>,
+    limits: &Limits,
     running: &mut Running,
 ) {
     let message = match message::decode(frame.clone()) {
@@ -447,7 +470,11 @@ async fn dispatch(
             };
             let fut = handler(params, peer.clone());
             let responder = peer.clone();
-            let limit = limit.clone();
+            let limit = if router.nested.contains(method.as_str()) {
+                limits.nested.clone()
+            } else {
+                limits.requests.clone()
+            };
             let handle = running.tasks.spawn(async move {
                 // The semaphore is never closed; if it were, the limit
                 // would just stop applying.
