@@ -88,7 +88,8 @@ pub fn admonition_color(kind: &str) -> Rgb {
         "danger" => 0xff1744,
         "bug" => 0xf50057,
         "example" | "todo" => 0x7c4dff,
-        "quote" | "seealso" => 0x9e9e9e,
+        "seealso" => 0xab47bc,
+        "quote" => 0x9e9e9e,
         _ => 0x448aff,
     })
 }
@@ -133,6 +134,8 @@ mod tests {
             ("danger", Rgb(0xff, 0x17, 0x44)),
             ("tip", Rgb(0x00, 0xbf, 0xa5)),
             ("deprecated", Rgb(0xff, 0x52, 0x52)),
+            ("seealso", Rgb(0xab, 0x47, 0xbc)),
+            ("quote", Rgb(0x9e, 0x9e, 0x9e)),
         ] {
             assert_eq!(admonition_color(kind), color, "{kind}");
         }
