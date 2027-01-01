@@ -64,6 +64,7 @@ pub mod fragment;
 pub mod hooks;
 pub mod html;
 pub mod links;
+pub mod print;
 pub mod shape;
 /// Derives [`shape::Shaped`] for a collection entry type; see [`shape`].
 pub use cli::{main_code, main_with};
