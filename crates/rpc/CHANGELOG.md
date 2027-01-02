@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/lsdocs/lsdocs-plugin-sdk/compare/lsdocs-rpc/v0.1.0...lsdocs-rpc/v0.2.0) - 2027-01-02
+
+### Added
+
+- [**breaking**] hooks for each format, and plugins that draw their nodes ([#86](https://github.com/lsdocs/lsdocs-plugin-sdk/pull/86))
+
 ## [0.1.0](https://github.com/lsdocs/lsdocs-plugin-sdk/releases/tag/lsdocs-rpc/v0.1.0) - 2026-11-22
 
 ### Added
