@@ -283,7 +283,14 @@ impl NativePlugin {
     }
 
     /// Adds a command: `func(args, cwd, ctx)` returns the exit code.
-    fn add_command(&mut self, name: String, summary: String, func: Py<PyAny>) -> PyResult<()> {
+    #[pyo3(signature = (name, summary, func, each = false))]
+    fn add_command(
+        &mut self,
+        name: String,
+        summary: String,
+        func: Py<PyAny>,
+        each: bool,
+    ) -> PyResult<()> {
         if !lsdocs_plugin_sdk::protocol::valid_command_name(&name) {
             return Err(PyValueError::new_err(format!(
                 "the command name `{name}` is not valid (lowercase letters, digits and `-`, \
@@ -295,9 +302,14 @@ impl NativePlugin {
                 "two commands are named `{name}`"
             )));
         }
-        self.inner
-            .commands
-            .push((CommandSpec { name, summary }, Arc::new(PyCommand(func))));
+        self.inner.commands.push((
+            CommandSpec {
+                name,
+                summary,
+                each,
+            },
+            Arc::new(PyCommand(func)),
+        ));
         Ok(())
     }
 

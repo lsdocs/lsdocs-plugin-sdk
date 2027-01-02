@@ -489,7 +489,7 @@ class Plugin:
         """The capabilities reported to the host."""
         return self._native.capabilities()
 
-    def command(self, name: str, summary: str) -> Callable[[C], C]:
+    def command(self, name: str, summary: str, *, each: bool = False) -> Callable[[C], C]:
         """Declares a command, a command-line tool the plugin offers: run
         as ``lsdocs <name> [args...]`` in a project that uses the plugin, or
         as ``<program> <name> [args...]`` (see :meth:`main`). ``name`` is
@@ -501,6 +501,10 @@ class Plugin:
         ``Context``. It returns the exit code (``None`` is 0) and may
         read stdin and ``print()`` to stdout; an exception prints its
         traceback and exits 1.
+
+        ``each`` is for a command about the plugin's own part of a project,
+        such as the fonts of its output: if more than one plugin offers the
+        command and all of them set it, lsdocs runs it for each of them.
         """
 
         def register(func: C) -> C:
@@ -514,7 +518,7 @@ class Plugin:
                     sys.stderr.flush()
                 return 0 if code is None else int(code)
 
-            self._native.add_command(name, summary, run)
+            self._native.add_command(name, summary, run, each)
             return func
 
         return register

@@ -326,6 +326,7 @@ impl NativePlugin {
         name: String,
         summary: String,
         handler: Function<'_, String, Promise<String>>,
+        each: bool,
     ) -> Result<()> {
         if !lsdocs_plugin_sdk::protocol::valid_command_name(&name) {
             return Err(invalid_arg(format!(
@@ -337,9 +338,14 @@ impl NativePlugin {
             return Err(invalid_arg(format!("two commands are named `{name}`")));
         }
         let handler = build(handler, Declared::default())?;
-        self.inner
-            .commands
-            .push((CommandSpec { name, summary }, Arc::new(JsCommand(handler))));
+        self.inner.commands.push((
+            CommandSpec {
+                name,
+                summary,
+                each,
+            },
+            Arc::new(JsCommand(handler)),
+        ));
         Ok(())
     }
 

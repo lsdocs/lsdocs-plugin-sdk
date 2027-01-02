@@ -66,7 +66,14 @@ def test_command_declared():
     def lint(args, cwd, ctx):
         return 0
 
-    assert plugin.capabilities["commands"] == [{"name": "lint", "summary": "Check the files"}]
+    @plugin.command("fonts", "List the fonts", each=True)
+    def fonts(args, cwd, ctx):
+        return 0
+
+    assert plugin.capabilities["commands"] == [
+        {"name": "lint", "summary": "Check the files"},
+        {"name": "fonts", "summary": "List the fonts", "each": True},
+    ]
 
 
 def test_command_runs_standalone(tmp_path):
@@ -87,7 +94,7 @@ def test_main_version(tmp_path):
     out = run(tmp_path, "--version")
     assert out.returncode == 0
     assert out.stdout.strip() == f"py-commands 0.1.0 (protocol {PROTOCOL_VERSION})"
-    assert PROTOCOL_VERSION == "0.11.0"
+    assert PROTOCOL_VERSION == "0.11.1"
 
 
 def test_unknown_command_is_usage_error(tmp_path):

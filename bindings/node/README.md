@@ -52,6 +52,10 @@ Its handler gets the arguments untouched, the user's working directory
 directory) and
 the context, may read stdin and write to stdout, and returns the exit code.
 
+If the command is about the plugin's own part of a project, such as the
+fonts of its output, pass `{ each: true }` last. lsdocs then runs it for each of
+several plugins that offer it and say so; else a second one is an error.
+
 A hook declares what it reads and writes, always (`[]` for nothing): `Node`
 kinds, `custom(kind)`, `directive(name)`, `role(name)` (`role('py:*')` for a
 domain), `metadata(key)`, `new Collection(name, shape)`, `ALL_NODES` and

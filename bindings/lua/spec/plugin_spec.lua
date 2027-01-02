@@ -793,11 +793,11 @@ function tests.commands_are_declared()
   plugin:command("lint", "Check the files", function()
     return 0
   end)
-  same(
-    plugin:capabilities().commands,
-    { { name = "lint", summary = "Check the files" } },
-    "commands"
-  )
+  plugin:command("fonts", "List the fonts", function() end, { each = true })
+  same(plugin:capabilities().commands, {
+    { name = "lint", summary = "Check the files" },
+    { name = "fonts", summary = "List the fonts", each = true },
+  }, "commands")
   raises(function()
     plugin:command("Bad", "x", function() end)
   end, "is not valid")

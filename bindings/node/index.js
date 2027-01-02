@@ -350,14 +350,18 @@ class Plugin {
    * working directory and a context, may read stdin and write to stdout,
    * and returns the exit code (or a Promise of it; undefined is 0). A
    * thrown error is printed to stderr and exits 1.
+   *
+   * `each` is for a command about the plugin's own part of a project, such
+   * as the fonts of its output: if more than one plugin offers the command
+   * and all of them set it, lsdocs runs it for each of them.
    */
-  command(name, summary, handler) {
+  command(name, summary, handler, { each = false } = {}) {
     if (typeof handler !== 'function') throw new TypeError('handler must be a function')
     const wrapped = wrap(async (params, ctx) => {
       const code = await handler(params.args, params.cwd, ctx)
       return code === undefined || code === null ? 0 : code
     })
-    checked(() => this.native.addCommand(name, summary, wrapped))
+    checked(() => this.native.addCommand(name, summary, wrapped, each))
     return this
   }
 
