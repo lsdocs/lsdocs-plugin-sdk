@@ -49,6 +49,10 @@ end)
 Its handler gets the arguments untouched, the user's working directory and
 the context, may read stdin and print to stdout, and returns the exit code.
 
+If the command is about the plugin's own part of a project, such as the
+fonts of its output, pass `{ each = true }` last. lsdocs then runs it for each of
+several plugins that offer it and say so; else a second one is an error.
+
 - `lsdocs_plugin.plugin(name, version, options)`: `options.config_files`
   lists the settings files the plugin reads, relative to `.config/`, with
   `{name}` for its name in the project config

@@ -17,7 +17,11 @@ const run = (...args) => spawnSync(process.execPath, [EXAMPLE, ...args], { encod
 test('a command is declared', () => {
   const plugin = definePlugin({ name: 'p' })
   plugin.command('lint', 'Check the files', () => 0)
-  assert.deepEqual(plugin.capabilities.commands, [{ name: 'lint', summary: 'Check the files' }])
+  plugin.command('fonts', 'List the fonts', () => 0, { each: true })
+  assert.deepEqual(plugin.capabilities.commands, [
+    { name: 'lint', summary: 'Check the files' },
+    { name: 'fonts', summary: 'List the fonts', each: true },
+  ])
   assert.throws(() => plugin.command('Bad', 'x', () => 0), TypeError)
 })
 
@@ -39,7 +43,7 @@ test('--version names the protocol', () => {
   const out = run('--version')
   assert.equal(out.status, 0)
   assert.equal(out.stdout.trim(), `js-commands 0.1.0 (protocol ${PROTOCOL_VERSION})`)
-  assert.equal(PROTOCOL_VERSION, '0.11.0')
+  assert.equal(PROTOCOL_VERSION, '0.11.1')
 })
 
 test('an unknown command is a usage error', () => {

@@ -28,12 +28,12 @@ def "nur fmt" [--check] {
 
 # Clippy, warnings as errors.
 def "nur lint" [] {
-    cargo-org clippy --workspace --all-targets -- -D warnings
+    cargo-org clippy --workspace --all-targets --features lsdocs-plugin-sdk/fonts -- -D warnings
 }
 
 # The Rust tests.
 def "nur test" [] {
-    cargo-org test --workspace
+    cargo-org test --workspace --features lsdocs-plugin-sdk/fonts
 }
 
 # Fails if a crate of the organization is built twice (two sources, or a
@@ -99,7 +99,8 @@ def "nur msrv" [] {
         let names = $group.crates | get name
         print $"Rust ($group.version): ($names | str join ', ')"
         # A crate that cannot build without some feature (bindings/lua needs a
-        # Lua version) names it in `[package.metadata.msrv] features`.
+        # Lua version), or whose feature is to be checked too, names it in
+        # `[package.metadata.msrv] features`.
         let features = (
             $group.crates
             | each {|c| $c.metadata | default {} | get -o msrv.features | default [] | each {|f| $"($c.name)/($f)" } }

@@ -41,6 +41,9 @@
 //! `LSDOCS_PIPE` when the host sets it, and returns when the host says
 //! `exit` or closes the connection.
 //!
+//! With the feature `fonts`, the module `fonts` has what renderers share for
+//! fonts from Fontsource or the project.
+//!
 //! The host can also run a [`Plugin`] in-process, calling [`Plugin::parse`]
 //! and friends directly with no serialization.
 
@@ -60,6 +63,8 @@ mod cli;
 mod command;
 pub mod config;
 pub mod draw;
+#[cfg(feature = "fonts")]
+pub mod fonts;
 pub mod fragment;
 pub mod hooks;
 pub mod html;
@@ -358,15 +363,39 @@ impl Plugin {
     /// of plain text. Commands are listed in the order they are added;
     /// invalid or duplicate names make [`Plugin::setup`] fail.
     pub fn command(
-        mut self,
+        self,
         name: impl Into<String>,
         summary: impl Into<String>,
         handler: impl CommandHandler,
     ) -> Self {
+        self.add_command(name.into(), summary.into(), false, handler)
+    }
+
+    /// Like [`Plugin::command`], for a command about the plugin's own part
+    /// of a project, such as the fonts of its output. If more than one
+    /// plugin offers the command and all of them declare it this way, the
+    /// host runs it for each of them. Else that is an error.
+    pub fn command_for_each(
+        self,
+        name: impl Into<String>,
+        summary: impl Into<String>,
+        handler: impl CommandHandler,
+    ) -> Self {
+        self.add_command(name.into(), summary.into(), true, handler)
+    }
+
+    fn add_command(
+        mut self,
+        name: String,
+        summary: String,
+        each: bool,
+        handler: impl CommandHandler,
+    ) -> Self {
         self.commands.push(command::Registered {
             spec: CommandSpec {
-                name: name.into(),
-                summary: summary.into(),
+                name,
+                summary,
+                each,
             },
             handler: Arc::new(handler),
         });

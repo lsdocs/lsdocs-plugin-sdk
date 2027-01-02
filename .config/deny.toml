@@ -20,6 +20,13 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.9
+# Of the feature `fonts`. Certificates are data, with a license for data.
+# MPL-2.0 asks for the source of that crate's own files, which are used as
+# published.
+exceptions = [
+    { crate = "option-ext", allow = ["MPL-2.0"] },
+    { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
+]
 
 [licenses.private]
 # Workspace crates are `publish = false`; their own license is set in Cargo.toml.

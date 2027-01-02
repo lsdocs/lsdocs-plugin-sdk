@@ -24,7 +24,7 @@ fn plugin(seen: Seen) -> Plugin {
                 3
             },
         )
-        .command(
+        .command_for_each(
             "other",
             "Do nothing",
             |_: Vec<String>, _: PathBuf, _: &Context| 0,
@@ -38,10 +38,12 @@ fn commands_are_declared() {
         CommandSpec {
             name: "echo".into(),
             summary: "Print the arguments".into(),
+            each: false,
         },
         CommandSpec {
             name: "other".into(),
             summary: "Do nothing".into(),
+            each: true,
         },
     ];
     assert_eq!(plugin.commands(), specs);

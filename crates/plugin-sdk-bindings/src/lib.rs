@@ -199,7 +199,12 @@ impl DynamicPlugin {
             });
         }
         for (spec, handler) in self.commands {
-            plugin = plugin.command(spec.name, spec.summary, SharedCommand(handler));
+            let handler = SharedCommand(handler);
+            plugin = if spec.each {
+                plugin.command_for_each(spec.name, spec.summary, handler)
+            } else {
+                plugin.command(spec.name, spec.summary, handler)
+            };
         }
         plugin
     }
@@ -878,13 +883,15 @@ mod tests {
                 CommandSpec {
                     name: "count".into(),
                     summary: "Count the arguments".into(),
+                    each: true,
                 },
                 handler,
             )],
             ..DynamicPlugin::default()
         }
         .into_plugin();
-        assert_eq!(plugin.capabilities().commands.len(), 1);
+        let commands = plugin.capabilities().commands;
+        assert!(commands.len() == 1 && commands[0].each);
         let setup = lsdocs_plugin_sdk::testing::setup(&plugin, Default::default());
         let ctx = lsdocs_plugin_sdk::testing::context(&setup);
         let params = lsdocs_plugin_sdk::protocol::CommandParams {

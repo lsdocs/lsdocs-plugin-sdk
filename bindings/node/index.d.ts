@@ -402,6 +402,8 @@ export interface Capabilities {
 export interface CommandSpec {
   name: string
   summary: string
+  /** Whether lsdocs runs it for each of several plugins that offer it. */
+  each?: boolean
 }
 
 /** What a hook runs on. */
@@ -676,11 +678,16 @@ export declare class Plugin {
    * Declares a command, run as `lsdocs <name> [args...]` or
    * `<program> <name> [args...]`; the handler returns the exit code. Throws
    * a `TypeError` on an invalid or repeated name.
+   *
+   * `each` is for a command about the plugin's own part of a project, such
+   * as the fonts of its output: if more than one plugin offers the command
+   * and all of them set it, lsdocs runs it for each of them.
    */
   command(
     name: string,
     summary: string,
     handler: (args: string[], cwd: string, ctx: Context) => MaybePromise<number | void>,
+    options?: { each?: boolean },
   ): this
   /** Runs the plugin until the host is done with it. */
   serve(): Promise<void>

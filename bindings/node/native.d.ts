@@ -39,7 +39,7 @@ export declare class NativePlugin {
    * Adds a command; the handler's result is the exit code. Fails (as an
    * `InvalidArg` error) on an invalid or repeated name.
    */
-  addCommand(name: string, summary: string, handler: (arg: string) => Promise<string>): void
+  addCommand(name: string, summary: string, handler: (arg: string) => Promise<string>, each: boolean): void
   /** Sets what the plugin defines: `Defines` as JSON. */
   setDefines(defines: string): void
   /** The capabilities reported to the host, as JSON. */

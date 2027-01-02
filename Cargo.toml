@@ -23,6 +23,7 @@ lsdocs-plugin-sdk-derive = { path = "crates/plugin-sdk-derive", version = "0.1.0
 lsdocs-doctree = { git = "https://github.com/lsdocs/lsdocs-doctree", branch = "main" }
 
 bytes = "1.12.1"
+fontsource_downloader = "0.5.1"
 futures-util = { version = "0.3.34", default-features = false }
 libc = "0.2.191"
 # The Lua version (lua54, luajit) and module/vendored are chosen by
@@ -37,8 +38,11 @@ pyo3 = { version = "0.30.1", features = ["generate-import-lib"] }
 proc-macro2 = "1.0.107"
 pythonize = "0.30.0"
 quote = "1.0.47"
+# Not used itself: the TLS of fontsource_downloader, with rustls' provider.
+reqwest = { version = "0.13.6", default-features = false, features = ["rustls-no-provider"] }
 rmp = "0.8.15"
 rmp-serde = "1.3.1"
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

@@ -408,10 +408,17 @@ impl UserData for LuaPlugin {
             Ok(())
         });
         // `plugin:command(name, summary, function(args, cwd, ctx) return code
-        // end)`: declares a command; nil is exit code 0.
+        // end)`: declares a command; nil is exit code 0. A fourth argument
+        // `{ each = true }` is for a command about the plugin's own part of
+        // a project: lsdocs runs it for each of several plugins that offer
+        // it and say so.
         methods.add_method_mut(
             "command",
-            |lua, this, (name, summary, func): (String, String, Function)| {
+            |lua, this, (name, summary, func, options): (String, String, Function, Option<Table>)| {
+                let each: Option<bool> = match options {
+                    Some(options) => options.get("each")?,
+                    None => None,
+                };
                 if !lsdocs_plugin_sdk::protocol::valid_command_name(&name) {
                     return Err(Error::runtime(format!(
                         "the command name `{name}` is not valid (lowercase letters, digits \
@@ -427,7 +434,7 @@ impl UserData for LuaPlugin {
                     func.call::<Value>((args, cwd, ctx))
                 })?;
                 this.inner.commands.push((
-                    CommandSpec { name, summary },
+                    CommandSpec { name, summary, each: each.unwrap_or_default() },
                     Arc::new(LuaCommand(lua_handler(lua, call)?)),
                 ));
                 Ok(())
