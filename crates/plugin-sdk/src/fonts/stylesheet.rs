@@ -32,7 +32,9 @@ enum Target<'a> {
     File(&'a str, &'a str),
     /// A URL that is none of the project's files.
     Elsewhere,
-    /// The data itself, or a part of a document.
+    /// The data itself.
+    Data,
+    /// A part of a document.
     Nothing,
 }
 
@@ -45,12 +47,10 @@ impl Url {
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
         });
-        if text.is_empty()
-            || text.starts_with('#')
-            || text
-                .get(..5)
-                .is_some_and(|start| start.eq_ignore_ascii_case("data:"))
-        {
+        let start = text.get(..5);
+        if start.is_some_and(|start| start.eq_ignore_ascii_case("data:")) {
+            Target::Data
+        } else if text.is_empty() || text.starts_with('#') {
             Target::Nothing
         } else if scheme || text.starts_with('/') {
             Target::Elsewhere
@@ -69,6 +69,8 @@ pub struct Face {
     pub files: Vec<String>,
     /// The URLs of its `src` that are none of the project's files.
     pub elsewhere: Vec<String>,
+    /// Whether its `src` has a font in the stylesheet itself (`data:`).
+    pub embedded: bool,
     /// Whether it is italic or oblique.
     pub italic: bool,
     /// The lowest and the highest weight, which are one for a font that is
@@ -85,6 +87,7 @@ impl Default for Face {
         Self {
             files: Vec::new(),
             elsewhere: Vec::new(),
+            embedded: false,
             italic: false,
             weight: (400.0, 400.0),
             ranges: Vec::new(),
@@ -94,6 +97,16 @@ impl Default for Face {
 }
 
 impl Stylesheet {
+    /// Reads the file `name`. Returns its text, without a mark of its
+    /// encoding, and what it has. Errors name it.
+    pub fn from_file(name: &str, bytes: Vec<u8>) -> Result<(String, Self), String> {
+        let css =
+            String::from_utf8(bytes).map_err(|_| format!("the stylesheet {name} is not UTF-8"))?;
+        let css = css.trim_start_matches('\u{feff}').to_owned();
+        let sheet = Self::read(&css).map_err(|e| format!("the stylesheet {name} {e}"))?;
+        Ok((css, sheet))
+    }
+
     /// Reads a stylesheet. Errors go after its path.
     pub fn read(css: &str) -> Result<Self, String> {
         let (mut faces, mut urls) = (Vec::<Face>::new(), Vec::new());
@@ -260,26 +273,28 @@ impl Face {
                 let weight = |word: &str| match word {
                     "normal" => Some(400.0),
                     "bold" => Some(700.0),
-                    _ => word.parse::<f32>().ok(),
+                    _ => word.parse().ok().filter(|w| (1.0..=1000.0).contains(w)),
                 };
-                let weights: Vec<f32> = lower.split_whitespace().filter_map(weight).collect();
-                self.weight = match weights[..] {
-                    [one] => (one, one),
-                    [low, high] => (low, high),
-                    _ => (400.0, 400.0),
-                };
+                let weights: Option<Vec<f32>> = lower.split_whitespace().map(weight).collect();
+                match weights.as_deref() {
+                    Some([one]) => self.weight = (*one, *one),
+                    Some([one, other]) => self.weight = (one.min(*other), one.max(*other)),
+                    _ => {}
+                }
             }
             "unicode-range" => {
-                // As in browsers, a mistake drops all of it.
                 let ranges = lower.split(',').map(|range| range_of(range.trim()));
-                self.ranges = ranges.collect::<Option<_>>().unwrap_or_default();
+                if let Some(ranges) = ranges.collect() {
+                    self.ranges = ranges;
+                }
             }
             "src" => {
-                (self.files, self.elsewhere) = Default::default();
+                (self.files, self.elsewhere, self.embedded) = Default::default();
                 for url in urls {
                     match url.target() {
                         Target::File(file, _) => self.files.push(file.to_owned()),
                         Target::Elsewhere => self.elsewhere.push(url.text.clone()),
+                        Target::Data => self.embedded = true,
                         Target::Nothing => {}
                     }
                 }
@@ -290,14 +305,24 @@ impl Face {
 }
 
 /// A range of `unicode-range`, in lower case: `u+41`, `u+0-ff` or `u+4?`.
+/// None if it is no range for a browser.
 fn range_of(range: &str) -> Option<(u32, u32)> {
     let range = range.strip_prefix("u+")?;
     let (first, last) = match range.split_once('-') {
         Some((first, last)) => (first.to_owned(), last.to_owned()),
-        None => (range.replace('?', "0"), range.replace('?', "f")),
+        None => {
+            let digits = range.trim_end_matches('?').len();
+            let any = range.len() - digits;
+            let with = |digit: &str| range[..digits].to_owned() + &digit.repeat(any);
+            (with("0"), with("f"))
+        }
     };
-    let number = |text: &str| u32::from_str_radix(text, 16).ok();
-    Some((number(&first)?, number(&last)?))
+    let number = |text: &str| {
+        let is_hex = text.len() <= 6 && text.bytes().all(|b| b.is_ascii_hexdigit());
+        u32::from_str_radix(text, 16).ok().filter(|_| is_hex)
+    };
+    let (first, last) = (number(&first)?, number(&last)?);
+    (first <= last && last <= u32::from(char::MAX)).then_some((first, last))
 }
 
 /// `name` for a text between double quotes in CSS, in a stylesheet, a
@@ -530,6 +555,7 @@ mod tests {
                 Face {
                     files: vec!["a.woff2".into(), "b%20c.ttf".into()],
                     elsewhere: vec!["https://x.org/d.otf".into()],
+                    embedded: true,
                     italic: false,
                     weight: (400.0, 400.0),
                     ranges: vec![(0x41, 0x41), (0x400, 0x4ff), (0x100, 0x17f)],
@@ -552,6 +578,59 @@ mod tests {
         );
         assert!(faces[0].has('A') && faces[0].has('\u{4ff}') && !faces[0].has('B'));
         assert!(faces[1].has('B'));
+    }
+
+    /// As in browsers, a declaration with a mistake is none.
+    #[test]
+    fn mistakes_in_a_face() {
+        let face = |declarations: &str| {
+            let css = format!("@font-face{{font-family:A;{declarations}}}");
+            Stylesheet::read(&css).unwrap().faces.remove(0)
+        };
+        for range in [
+            "U+FF-41",
+            "U+41-FFFFFFF",
+            "U+110000",
+            "U++41",
+            "U+",
+            "U+4?-5?",
+            "U+41,",
+            "x",
+        ] {
+            let css = format!("unicode-range:U+61;unicode-range:{range}");
+            assert_eq!(face(&css).ranges, [(0x61, 0x61)], "{range}");
+        }
+        assert_eq!(
+            face("unicode-range:U+10????").ranges,
+            [(0x10_0000, 0x10_ffff)]
+        );
+        for (weight, expected) in [
+            ("900 100", (100.0, 900.0)),
+            ("nan", (700.0, 700.0)),
+            ("0", (700.0, 700.0)),
+            ("1 1001", (700.0, 700.0)),
+            ("bold bolder", (700.0, 700.0)),
+            ("normal", (400.0, 400.0)),
+        ] {
+            let css = format!("font-weight:700;font-weight:{weight}");
+            assert_eq!(face(&css).weight, expected, "{weight}");
+        }
+        assert!(face("src:local(A),url(data:font/woff2;base64,AA==)").embedded);
+        assert!(!face("src:url(data:font/woff2;base64,AA==);src:url(a.ttf)").embedded);
+    }
+
+    #[test]
+    fn stylesheet_of_a_file() {
+        let css = "@font-face{font-family:A}";
+        let (text, sheet) =
+            Stylesheet::from_file("a.css", format!("\u{feff}{css}").into()).unwrap();
+        assert_eq!((text.as_str(), sheet.family.as_str()), (css, "A"));
+        for (bytes, expected) in [
+            (vec![0xff], "the stylesheet a.css is not UTF-8"),
+            (Vec::new(), "the stylesheet a.css has no `@font-face` rule"),
+        ] {
+            assert_eq!(Stylesheet::from_file("a.css", bytes).unwrap_err(), expected);
+        }
     }
 
     #[test]

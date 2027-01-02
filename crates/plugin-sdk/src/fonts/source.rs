@@ -121,31 +121,34 @@ pub fn read(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))
 }
 
+/// Where the license of the font of a stylesheet of the project is, if it has
+/// one: in the file `LICENSE` beside the stylesheet, as in a directory that
+/// was copied from the cache. In the project's own directory, that file is the
+/// project's.
+pub fn license(stylesheet: &Path, root: &Path) -> Option<PathBuf> {
+    let dir = stylesheet.parent().filter(|dir| *dir != root)?;
+    Some(dir.join("LICENSE"))
+}
+
 /// The files that the font of a setting is read from, if it is a stylesheet
 /// of the project: a change of one changes the output. The first is the
-/// stylesheet. With it is the `LICENSE` beside it, there or not, unless the
-/// stylesheet is in the project's own directory, whose license is the
-/// project's.
+/// stylesheet. Its [`license`] is among them, there or not.
 pub fn watched(reference: &Reference, root: &Path) -> Vec<PathBuf> {
     let Reference::Stylesheet(path) = reference else {
         return Vec::new();
     };
+    let root = std::path::absolute(root).unwrap_or_else(|_| root.to_owned());
     let full = root.join(path);
-    let full = std::path::absolute(&full).unwrap_or(full);
-    let css = std::fs::read_to_string(&full).unwrap_or_default();
-    let sheet = Stylesheet::read(css.trim_start_matches('\u{feff}')).unwrap_or_default();
-    let dir = full.parent().unwrap_or(root);
-    let files: Vec<PathBuf> = sheet
+    let bytes = std::fs::read(&full).unwrap_or_default();
+    let (_, sheet) = Stylesheet::from_file(path, bytes).unwrap_or_default();
+    let dir = full.parent().unwrap_or(&root);
+    let files = sheet
         .files()
-        .iter()
-        .map(|file| dir.join(decoded(file)))
-        .collect();
-    let mut watched = vec![full.clone()];
-    if Path::new(path).components().count() > 1 {
-        watched.push(dir.join("LICENSE"));
-    }
-    watched.extend(files);
-    watched
+        .into_iter()
+        .map(|file| dir.join(decoded(file)));
+    let files: Vec<PathBuf> = files.collect();
+    let license = license(&full, &root);
+    [full].into_iter().chain(license).chain(files).collect()
 }
 
 /// The path that a relative URL names: `My%20Font.woff2` is `My Font.woff2`.
@@ -376,8 +379,10 @@ mod tests {
             assert!(path.is_absolute() && path.is_file(), "{}", path.display());
         }
         // That in the project's directory is the project's.
-        let reference = Reference::parse("mono.css").unwrap();
-        assert_eq!(watched(&reference, &root).len(), 1);
+        for path in ["mono.css", "./mono.css"] {
+            let reference = Reference::parse(path).unwrap();
+            assert_eq!(watched(&reference, &root).len(), 1, "{path}");
+        }
         for other in ["system", "Inter", "fontsource:Inter@6.0.3"] {
             assert!(watched(&Reference::parse(other).unwrap(), &root).is_empty());
         }
@@ -414,6 +419,21 @@ mod tests {
         let gone = Failure::Missing("the newest is 6.1.0".into());
         let net = Answer(Err(gone.clone()), Err(gone));
         assert_eq!(get("9.0.0", &net), "the newest is 6.1.0");
+    }
+
+    /// The library keeps its fonts where a [`Finder`] looks for them.
+    #[test]
+    fn online_has_the_same_cache() {
+        let root = temp("same");
+        for (kind, dir) in [
+            (Kind::Variable, "inter@6.0.3"),
+            (Kind::Static, "static/inter@6.0.3"),
+        ] {
+            let dir = cache_dir(&root).join(dir);
+            write(&dir.join("inter.css"), "");
+            let online = Online::new(&root);
+            assert_eq!(online.whole_font("Inter", "6.0.3", kind), Ok(dir));
+        }
     }
 
     /// The thread, its runtime and the TLS provider work, inside of a

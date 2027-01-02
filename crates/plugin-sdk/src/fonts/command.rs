@@ -37,6 +37,9 @@ pub struct Fonts<'a> {
     pub file: &'a Path,
     /// The form of the fonts that the output takes.
     pub kind: Kind,
+    /// Reads a setting: [`Reference::parse`], with what the output has to say
+    /// about a setting that it cannot use.
+    pub parse: &'a dyn Fn(&str) -> Result<Reference, String>,
     /// Has the newest versions.
     pub net: &'a dyn Fontsource,
 }
@@ -95,6 +98,7 @@ fn written<'a>(
 fn updated(
     text: &str,
     written: Vec<Written>,
+    parse: &dyn Fn(&str) -> Result<Reference, String>,
     newest: &dyn Fn(&str) -> Result<String, String>,
 ) -> Result<(String, Vec<Change>), String> {
     let (mut out, mut from) = (String::with_capacity(text.len()), 0);
@@ -103,7 +107,7 @@ fn updated(
         let error = |error: String| format!("{}: {error}", setting.setting);
         let Reference::Fontsource {
             family, version, ..
-        } = Reference::parse(&setting.value).map_err(|e| error(e.to_string()))?
+        } = parse(&setting.value).map_err(error)?
         else {
             continue;
         };
@@ -192,7 +196,7 @@ impl Fonts<'_> {
             let newest = self.net.newest(family, self.kind);
             newest.map_err(|e| e.message().to_owned())
         };
-        let (new, changes) = updated(&text, written, &newest).map_err(in_file)?;
+        let (new, changes) = updated(&text, written, self.parse, &newest).map_err(in_file)?;
         if changes.is_empty() {
             return Ok(("No font in the settings has a newer version.\n".into(), 0));
         }
@@ -219,7 +223,7 @@ impl Fonts<'_> {
                     continue;
                 }
             };
-            let reference = Reference::parse(value).map_err(|e| format!("{name}: {e}"))?;
+            let reference = (self.parse)(value).map_err(|e| format!("{name}: {e}"))?;
             let (font, about) = match reference {
                 Reference::System => ("system".into(), "the reader's system fonts".into()),
                 Reference::Name(font) => (font, format!("not part of the {}", self.output)),
@@ -294,7 +298,15 @@ mod tests {
             newest.map_err(|error| error.message().into())
         };
         let names = ["font_text".to_owned(), "font_code".to_owned()];
-        updated(text, written(text, table, names.iter())?, &newest)
+        updated(text, written(text, table, names.iter())?, &parse, &newest)
+    }
+
+    /// For an output without the fonts of a system.
+    fn parse(text: &str) -> Result<Reference, String> {
+        match Reference::parse(text).map_err(|e| e.to_string())? {
+            Reference::System => Err("a book has no system".into()),
+            reference => Ok(reference),
+        }
     }
 
     /// Runs the command for an output with three settings.
@@ -314,6 +326,7 @@ mod tests {
             table: Some("theme_settings"),
             file,
             kind: Kind::Static,
+            parse: &parse,
             net: &Newest,
         };
         fonts.run(&args(given))
@@ -462,10 +475,10 @@ mod tests {
                 0,
             ),
             (
-                "[theme_settings]\nfont_text = \"fontsource:Inter@6.10.0\"\nfont_code = \"a/b.css\"\nfont_math = \"system\"",
+                "[theme_settings]\nfont_text = \"fontsource:Inter@6.10.0\"\nfont_code = \"a/b.css\"\nfont_math = \"Asana\"",
                 "font_text  Inter 6.10.0  up to date\n\
                  font_code  a/b.css       of the project\n\
-                 font_math  system        the reader's system fonts\n",
+                 font_math  Asana         not part of the book\n",
                 0,
             ),
             (
@@ -482,8 +495,15 @@ mod tests {
         // No settings file.
         let (lines, _) = run(&[], Path::new("none.toml")).unwrap();
         assert!(lines.contains("shipped with the theme"), "{lines}");
-        let error = run(&[], &settings("empty", "theme_settings.font_text = ''")).unwrap_err();
-        assert!(error.ends_with(": font_text: it is empty"), "{error}");
+        for (font, expected) in [("", "it is empty"), ("system", "a book has no system")] {
+            let text = format!("theme_settings.font_text = '{font}'");
+            let file = settings("wrong", &text);
+            for args in [&[][..], &["update"]] {
+                let error = run(args, &file).unwrap_err();
+                let expected = format!(": font_text: {expected}");
+                assert!(error.ends_with(&expected), "{error}");
+            }
+        }
     }
 
     #[test]
